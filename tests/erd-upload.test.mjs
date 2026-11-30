@@ -11,7 +11,7 @@ import { parse } from "yaml";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const executeFile = promisify(execFile);
 const action = parse(await fs.readFile(path.join(root, "_internal/erd-export/action.yaml"), "utf8"));
-const comment = parse(await fs.readFile(path.join(root, "_internal/erd-comment/action.yaml"), "utf8"));
+const commentScript = path.join(root, "_internal/lib/erd-comment.sh");
 const actionPath = "${{ github.action_path }}";
 const hostCheck = `bash "${actionPath}/../lib/is-ghes.sh"`;
 const hosts = [
@@ -31,15 +31,17 @@ for (const [server, ghes] of hosts) {
   });
 }
 
-test("ERD export and comment classify the host with the shared script", () => {
-  for (const step of [
-    action.runs.steps.find((step) => step.id === "artifact-backend"),
-    comment.runs.steps.find((step) => step.id === "build"),
-  ]) {
-    assert.ok(step, "expected the host-dependent step");
-    assert.ok(step.run.includes(hostCheck), `${step.id} must call the shared host check`);
-    assert.ok(!step.run.includes("ghe.com"), `${step.id} must not classify the host itself`);
-  }
+test("ERD export classifies the host with the shared script", () => {
+  const step = action.runs.steps.find((step) => step.id === "artifact-backend");
+  assert.ok(step, "expected the host-dependent step");
+  assert.ok(step.run.includes(hostCheck), `${step.id} must call the shared host check`);
+  assert.ok(!step.run.includes("ghe.com"), `${step.id} must not classify the host itself`);
+});
+
+test("ERD comment classifies the host with the shared script", async () => {
+  const source = await fs.readFile(commentScript, "utf8");
+  assert.ok(source.includes('bash "$(dirname "${BASH_SOURCE[0]}")/is-ghes.sh"'), "must call the shared host check");
+  assert.ok(!source.includes("ghe.com"), "must not classify the host itself");
 });
 
 for (const [server, ghes] of hosts) {
@@ -74,18 +76,39 @@ for (const [server, ghes] of hosts) {
   test(`ERD comment explains how to open viewers on ${server}`, async (context) => {
     const temp = await fs.mkdtemp(path.join(os.tmpdir(), "erd-comment-"));
     context.after(() => fs.rm(temp, { recursive: true, force: true }));
+    const posted = path.join(temp, "posted");
+    await fs.writeFile(
+      path.join(temp, "gh"),
+      `#!/usr/bin/env node
+const { readFileSync, writeFileSync } = require("node:fs");
+const args = process.argv.slice(2);
+if (args.includes("--slurp")) process.stdout.write("[[]]");
+else if (args.includes("POST")) {
+  writeFileSync(process.env.POSTED, JSON.parse(readFileSync(0, "utf8")).body);
+  process.stdout.write(JSON.stringify({ id: 999 }));
+}
+`,
+      { mode: 0o755 },
+    );
     const output = path.join(temp, "output");
-    const build = comment.runs.steps.find((step) => step.id === "build");
-    await executeFile("bash", ["-e", "-o", "pipefail", "-c", runFrom("_internal/erd-comment", build)], {
+    await fs.writeFile(output, "");
+    await executeFile("bash", [commentScript], {
       env: {
-        PATH: process.env.PATH,
+        PATH: `${temp}:${process.env.PATH}`,
+        HOME: temp,
+        POSTED: posted,
         SERVER_URL: server,
+        GITHUB_SERVER_URL: server,
+        GITHUB_REPOSITORY: "acme/widgets",
         GITHUB_OUTPUT: output,
+        PR_NUMBER: "42",
         LINKS: JSON.stringify([{ label: "tailordb.html", url: `${server}/acme/widgets/actions/runs/99` }]),
         BASE_REF: "main",
       },
     });
-    const body = await fs.readFile(output, "utf8");
+    assert.match(await fs.readFile(output, "utf8"), /comment-id=999/);
+    const body = await fs.readFile(posted, "utf8");
+    assert.ok(body.startsWith("<!-- tailor-erd-preview -->"));
     assert.ok(body.includes("tailordb.html"));
     assert.ok(body.includes("base branch `main`"));
     if (ghes === "true") {

@@ -66,11 +66,76 @@ function assertGhTokenEnv(step, label) {
   );
 }
 
+async function sharedScripts() {
+  const { stdout } = await executeFile("git", ["ls-files", "-z", "_internal/lib"], { cwd: repositoryRoot });
+  const scripts = [];
+  for (const file of stdout.split("\0").filter((entry) => entry.endsWith(".sh"))) {
+    const lines = (await fs.readFile(path.join(repositoryRoot, file), "utf8")).split("\n").filter((line) => !line.trim().startsWith("#"));
+    scripts.push({ file, lines, firstGhLine: firstGhCommandLine(lines) });
+  }
+  return scripts;
+}
+
+async function ghScripts() {
+  return (await sharedScripts()).filter(({ firstGhLine }) => firstGhLine !== -1);
+}
+
+async function scriptsReachingGh() {
+  const all = await sharedScripts();
+  const reaching = all.filter(({ firstGhLine }) => firstGhLine !== -1);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const script of all) {
+      const calls = reaching.some(({ file }) => script.lines.some((line) => line.includes(path.basename(file))));
+      if (calls && !reaching.includes(script)) {
+        reaching.push(script);
+        grew = true;
+      }
+    }
+  }
+  return reaching;
+}
+
+async function stepsRunningScripts(scripts) {
+  const steps = [];
+  for (const file of await shippedActionFiles()) {
+    const action = parse(await fs.readFile(path.join(repositoryRoot, file), "utf8"));
+    for (const step of action.runs?.steps ?? []) {
+      if (typeof step.run === "string" && scripts.some((script) => step.run.includes(path.basename(script.file)))) {
+        steps.push({ file, name: step.name ?? step.id, step });
+      }
+    }
+  }
+  return steps;
+}
+
+test("every shared script that runs gh targets the workflow's own GitHub host", async () => {
+  const scripts = await ghScripts();
+  assert.ok(scripts.some(({ file }) => file === "_internal/lib/sticky-comment.sh"));
+  for (const { file, lines, firstGhLine } of scripts) {
+    const exportLine = ghHostExportLine({}, lines);
+    assert.ok(
+      exportLine !== -1 && exportLine < firstGhLine,
+      `${file} must run \`${ghHostExport("GITHUB_SERVER_URL")}\` before its first gh command`,
+    );
+  }
+});
+
+test("every step that runs a shared script using gh passes the github-token input to it", async () => {
+  const steps = await stepsRunningScripts(await scriptsReachingGh());
+  const files = new Set(steps.map(({ file }) => file));
+  for (const known of ["plan/action.yaml", "preview-comment/action.yaml", "preview-cleanup/action.yaml", "erd-schema-comment/action.yaml"]) {
+    assert.ok(files.has(known), `expected ${known} to have a step that runs a shared script using gh`);
+  }
+  for (const { file, name, step } of steps) {
+    assertGhTokenEnv(step, `${file} (${name})`);
+  }
+});
+
 test("every step that runs gh targets the workflow's own GitHub host", async () => {
   const steps = await ghSteps();
   const files = new Set(steps.map(({ file }) => file));
   for (const known of [
-    "_internal/sticky-comment/action.yaml",
     "erd-schema-preview/action.yaml",
     "preview-deploy/action.yaml",
   ]) {

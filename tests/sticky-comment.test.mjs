@@ -6,7 +6,6 @@ import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
-import { parse } from "yaml";
 
 const execute = promisify(execFile);
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
@@ -14,9 +13,7 @@ const marker = "<!-- test-marker -->";
 
 const comment = (id, body, type = "Bot") => ({ id, node_id: `node-${id}`, user: { type }, body });
 
-async function loadAction() {
-  return parse(await readFile(path.join(repositoryRoot, "_internal/sticky-comment/action.yaml"), "utf8"));
-}
+const script = path.join(repositoryRoot, "_internal/lib/sticky-comment.sh");
 
 async function runPost(context, { comments = [], sticky, hideStatus = 0, postStatus = 0, minimized = [] }) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "sticky-comment-"));
@@ -56,9 +53,7 @@ if (args[1] === "graphql") {
   ]);
   await chmod(path.join(directory, "gh"), 0o755);
 
-  const action = await loadAction();
-  const step = action.runs.steps.find((candidate) => candidate.id === "post");
-  const result = await execute("bash", ["--noprofile", "--norc", "-eo", "pipefail", "-c", step.run], {
+  const result = await execute("bash", ["--noprofile", "--norc", script], {
     env: {
       PATH: `${directory}:${process.env.PATH}`,
       HOME: process.env.HOME,
@@ -98,11 +93,6 @@ const hiddenNodes = (calls) =>
   calls
     .filter(({ args }) => args[1] === "graphql" && args.join(" ").includes("minimizeComment"))
     .map(({ args }) => args.find((arg) => arg.startsWith("id=")).slice(3));
-
-test("sticky-comment: sticky input defaults to off", async () => {
-  const action = await loadAction();
-  assert.equal(action.inputs.sticky.default, "false");
-});
 
 test("sticky-comment: off posts a new comment and hides nothing when no earlier comment carries the marker", async (context) => {
   const result = await runPost(context, { comments: [comment(1, "unrelated")] });

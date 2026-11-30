@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - "preview-comment/**"
-      - "_internal/sticky-comment/**"
+      - "_internal/lib/sticky-comment.sh"
       - ".github/workflows/test-preview-comment.yaml"
 
 permissions: {}

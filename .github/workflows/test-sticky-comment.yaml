@@ -3,7 +3,7 @@ name: Test Sticky Comment Action
 on:
   pull_request:
     paths:
-      - "_internal/sticky-comment/**"
+      - "_internal/lib/sticky-comment.sh"
       - ".github/workflows/test-sticky-comment.yaml"
   workflow_dispatch:
     inputs:
@@ -28,25 +28,27 @@ jobs:
 
       - name: "Test: post a comment (default)"
         id: first
-        uses: $/_internal/sticky-comment
-        with:
-          marker-prefix: "<!-- test-sticky-comment-default -->"
-          body: |
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ENTERPRISE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MARKER_PREFIX: "<!-- test-sticky-comment-default -->"
+          BODY: |
             <!-- test-sticky-comment-default -->
             Test run ${{ github.run_id }} — first body
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          pr-number: ${{ github.event.pull_request.number || inputs.pr-number }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr-number }}
+        run: bash _internal/lib/sticky-comment.sh
 
       - name: "Test: post again (default)"
         id: second
-        uses: $/_internal/sticky-comment
-        with:
-          marker-prefix: "<!-- test-sticky-comment-default -->"
-          body: |
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ENTERPRISE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MARKER_PREFIX: "<!-- test-sticky-comment-default -->"
+          BODY: |
             <!-- test-sticky-comment-default -->
             Test run ${{ github.run_id }} — second body
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          pr-number: ${{ github.event.pull_request.number || inputs.pr-number }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr-number }}
+        run: bash _internal/lib/sticky-comment.sh
 
       - name: "Verify: default posts a new comment and hides the earlier one"
         env:
@@ -78,27 +80,29 @@ jobs:
 
       - name: "Test: post a comment (sticky)"
         id: sticky-first
-        uses: $/_internal/sticky-comment
-        with:
-          marker-prefix: "<!-- test-sticky-comment-sticky -->"
-          body: |
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ENTERPRISE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MARKER_PREFIX: "<!-- test-sticky-comment-sticky -->"
+          BODY: |
             <!-- test-sticky-comment-sticky -->
             Test run ${{ github.run_id }} — initial body
-          sticky: "true"
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          pr-number: ${{ github.event.pull_request.number || inputs.pr-number }}
+          STICKY: "true"
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr-number }}
+        run: bash _internal/lib/sticky-comment.sh
 
       - name: "Test: update the comment (sticky)"
         id: sticky-second
-        uses: $/_internal/sticky-comment
-        with:
-          marker-prefix: "<!-- test-sticky-comment-sticky -->"
-          body: |
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ENTERPRISE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MARKER_PREFIX: "<!-- test-sticky-comment-sticky -->"
+          BODY: |
             <!-- test-sticky-comment-sticky -->
             Test run ${{ github.run_id }} — updated body
-          sticky: "true"
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          pr-number: ${{ github.event.pull_request.number || inputs.pr-number }}
+          STICKY: "true"
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr-number }}
+        run: bash _internal/lib/sticky-comment.sh
 
       - name: "Verify: sticky updates the same comment"
         env:

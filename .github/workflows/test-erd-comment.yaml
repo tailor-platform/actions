@@ -3,7 +3,6 @@ name: Test ERD Comment Action
 on:
   pull_request:
     paths:
-      - "_internal/erd-comment/**"
       - "_internal/lib/**"
       - ".github/workflows/test-erd-comment.yaml"
   workflow_dispatch:
@@ -29,12 +28,14 @@ jobs:
 
       - name: "Test: posts links when links is non-empty"
         id: post
-        uses: $/_internal/erd-comment
-        with:
-          links: '[{"label": "tailordb", "url": "https://example.com/tailordb.html"}]'
-          base-ref: main
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          pr-number: ${{ github.event.pull_request.number || inputs.pr-number }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ENTERPRISE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LINKS: '[{"label": "tailordb", "url": "https://example.com/tailordb.html"}]'
+          BASE_REF: main
+          SERVER_URL: ${{ github.server_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr-number }}
+        run: bash _internal/lib/erd-comment.sh
 
       - name: "Verify: comment-id is set"
         env:
@@ -58,11 +59,13 @@ jobs:
 
       - name: "Test: posts a no-changes status when links is empty"
         id: update
-        uses: $/_internal/erd-comment
-        with:
-          links: "[]"
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          pr-number: ${{ github.event.pull_request.number || inputs.pr-number }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ENTERPRISE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LINKS: "[]"
+          SERVER_URL: ${{ github.server_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr-number }}
+        run: bash _internal/lib/erd-comment.sh
 
       - name: "Verify: a new comment is posted, the earlier one is hidden, and the no-changes text is present"
         env:
@@ -105,22 +108,26 @@ jobs:
 
       - name: "Test: posts links (sticky)"
         id: sticky-post
-        uses: $/_internal/erd-comment
-        with:
-          links: '[{"label": "tailordb", "url": "https://example.com/tailordb.html"}]'
-          base-ref: main
-          sticky: "true"
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          pr-number: ${{ github.event.pull_request.number || inputs.pr-number }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ENTERPRISE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LINKS: '[{"label": "tailordb", "url": "https://example.com/tailordb.html"}]'
+          BASE_REF: main
+          STICKY: "true"
+          SERVER_URL: ${{ github.server_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr-number }}
+        run: bash _internal/lib/erd-comment.sh
 
       - name: "Test: updates to a no-changes status when links is empty (sticky)"
         id: sticky-update
-        uses: $/_internal/erd-comment
-        with:
-          links: "[]"
-          sticky: "true"
-          github-token: ${{ secrets.GITHUB_TOKEN }}
-          pr-number: ${{ github.event.pull_request.number || inputs.pr-number }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_ENTERPRISE_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LINKS: "[]"
+          STICKY: "true"
+          SERVER_URL: ${{ github.server_url }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr-number }}
+        run: bash _internal/lib/erd-comment.sh
 
       - name: "Verify: sticky keeps the same comment-id and shows the no-changes text"
         env:

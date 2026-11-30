@@ -93,10 +93,13 @@ runs:
 
     - name: Post comment
       id: comment
-      uses: tailor-platform/actions/_internal/erd-comment@e3a28b942cca1bbeb84ec80399023516e2b1f579
-      with:
-        links: ${{ steps.list.outputs.links }}
-        base-ref: ${{ inputs.base-ref }}
-        github-token: ${{ inputs.github-token }}
-        sticky: ${{ inputs.sticky }}
-        pr-number: ${{ inputs.pr-number }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_ENTERPRISE_TOKEN: ${{ inputs.github-token }}
+        LINKS: ${{ steps.list.outputs.links }}
+        BASE_REF: ${{ inputs.base-ref }}
+        STICKY: ${{ inputs.sticky }}
+        SERVER_URL: ${{ github.server_url }}
+        PR_NUMBER: ${{ inputs.pr-number || github.event.pull_request.number }}
+      run: bash "$GITHUB_ACTION_PATH/../_internal/lib/erd-comment.sh"

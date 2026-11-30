@@ -137,7 +137,7 @@ test("cloud comments accept an empty artifact response", async (context) => {
 
 test("public ERD actions pin the GHES-capable internal definitions", async () => {
   const exported = parse(await fs.readFile(path.join(root, "erd-schema-export/action.yaml"), "utf8"));
-  for (const [action, internal] of [[exported, "erd-export"], [preview, "erd-export"], [comment, "erd-comment"]]) {
+  for (const [action, internal] of [[exported, "erd-export"], [preview, "erd-export"]]) {
     const ref = action.runs.steps.find((step) => step.uses?.startsWith(`tailor-platform/actions/_internal/${internal}@`))?.uses;
     assert.ok(ref);
     const sha = ref.split("@")[1];
@@ -159,7 +159,6 @@ test("ERD actions classify the host with the shared script", async () => {
     ["erd-schema-preview/action.yaml", "artifact-backend"],
     ["erd-schema-comment/action.yaml", "list"],
     ["_internal/erd-export/action.yaml", "artifact-backend"],
-    ["_internal/erd-comment/action.yaml", "build"],
   ]) {
     const action = parse(await fs.readFile(path.join(root, file), "utf8"));
     const run = action.runs.steps.find((step) => step.id === id)?.run;
