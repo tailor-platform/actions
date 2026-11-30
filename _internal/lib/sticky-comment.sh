@@ -60,7 +60,9 @@ fi
 
 # Hide only after the new comment exists, so a failed post never leaves the PR
 # without a visible comment. Comments newer than ours belong to a concurrent run.
-if ! OLDER=$(list_matches | jq -c --argjson id "$COMMENT_ID" '[ .[] | select(.id < $id) | .node_id ]'); then
+# nodes(ids:) takes at most 100 ids. Earlier runs already hid the older comments, so only the newest 100 are
+# looked up; batching would query all of them on every run, and deleting them would lose the history.
+if ! OLDER=$(list_matches | jq -c --argjson id "$COMMENT_ID" '[ .[] | select(.id < $id) ] | sort_by(.id) | .[-100:] | map(.node_id)'); then
   echo "::warning::sticky-comment: could not list the earlier comments to hide"
   exit 0
 fi

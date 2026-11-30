@@ -94,6 +94,11 @@ const hiddenNodes = (calls) =>
     .filter(({ args }) => args[1] === "graphql" && args.join(" ").includes("minimizeComment"))
     .map(({ args }) => args.find((arg) => arg.startsWith("id=")).slice(3));
 
+const queriedNodes = (calls) =>
+  calls
+    .filter(({ args }) => args[1] === "graphql" && !args.join(" ").includes("minimizeComment"))
+    .flatMap(({ args }) => [...args.join(" ").matchAll(/"([^"]+)"/g)].map((match) => match[1]));
+
 test("sticky-comment: off posts a new comment and hides nothing when no earlier comment carries the marker", async (context) => {
   const result = await runPost(context, { comments: [comment(1, "unrelated")] });
   assert.equal(result.code, 0, result.stderr);
@@ -170,3 +175,18 @@ test("sticky-comment: on posts a new comment when none carries the marker", asyn
   assert.equal(result.code, 0, result.stderr);
   assert.deepEqual(kinds(result.calls), ["list", "post"]);
 });
+
+for (const [count, skipped] of [
+  [100, 0],
+  [101, 1],
+  [150, 50],
+]) {
+  test(`sticky-comment: off looks up at most the newest 100 of ${count} earlier comments, which is all the GraphQL nodes query accepts`, async (context) => {
+    const earlier = Array.from({ length: count }, (_, index) => comment(index + 1, `${marker}\nold ${index + 1}`));
+    const nodes = earlier.map((candidate) => candidate.node_id);
+    const result = await runPost(context, { comments: earlier, minimized: nodes.slice(0, -2) });
+    assert.equal(result.code, 0, result.stderr);
+    assert.deepEqual(queriedNodes(result.calls), nodes.slice(skipped));
+    assert.deepEqual(hiddenNodes(result.calls), nodes.slice(-2));
+  });
+}
