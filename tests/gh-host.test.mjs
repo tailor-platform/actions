@@ -66,15 +66,34 @@ function assertGhTokenEnv(step, label) {
   );
 }
 
-async function ghScripts() {
+async function sharedScripts() {
   const { stdout } = await executeFile("git", ["ls-files", "-z", "_internal/lib"], { cwd: repositoryRoot });
   const scripts = [];
   for (const file of stdout.split("\0").filter((entry) => entry.endsWith(".sh"))) {
     const lines = (await fs.readFile(path.join(repositoryRoot, file), "utf8")).split("\n").filter((line) => !line.trim().startsWith("#"));
-    const firstGhLine = firstGhCommandLine(lines);
-    if (firstGhLine !== -1) scripts.push({ file, lines, firstGhLine });
+    scripts.push({ file, lines, firstGhLine: firstGhCommandLine(lines) });
   }
   return scripts;
+}
+
+async function ghScripts() {
+  return (await sharedScripts()).filter(({ firstGhLine }) => firstGhLine !== -1);
+}
+
+async function scriptsReachingGh() {
+  const all = await sharedScripts();
+  const reaching = all.filter(({ firstGhLine }) => firstGhLine !== -1);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const script of all) {
+      const calls = reaching.some(({ file }) => script.lines.some((line) => line.includes(path.basename(file))));
+      if (calls && !reaching.includes(script)) {
+        reaching.push(script);
+        grew = true;
+      }
+    }
+  }
+  return reaching;
 }
 
 async function stepsRunningScripts(scripts) {
@@ -103,9 +122,9 @@ test("every shared script that runs gh targets the workflow's own GitHub host", 
 });
 
 test("every step that runs a shared script using gh passes the github-token input to it", async () => {
-  const steps = await stepsRunningScripts(await ghScripts());
+  const steps = await stepsRunningScripts(await scriptsReachingGh());
   const files = new Set(steps.map(({ file }) => file));
-  for (const known of ["plan/action.yaml", "preview-comment/action.yaml", "preview-cleanup/action.yaml", "_internal/erd-comment/action.yaml"]) {
+  for (const known of ["plan/action.yaml", "preview-comment/action.yaml", "preview-cleanup/action.yaml", "erd-schema-comment/action.yaml"]) {
     assert.ok(files.has(known), `expected ${known} to have a step that runs a shared script using gh`);
   }
   for (const { file, name, step } of steps) {

@@ -86,9 +86,12 @@ runs:
 
     - name: Post or update comment
       id: comment
-      uses: tailor-platform/actions/_internal/erd-comment@ee77773a7d5f7ae8aaef1359a08ef3e6c6d51da1
-      with:
-        links: ${{ steps.list.outputs.links }}
-        base-ref: ${{ inputs.base-ref }}
-        github-token: ${{ inputs.github-token }}
-        pr-number: ${{ inputs.pr-number }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_ENTERPRISE_TOKEN: ${{ inputs.github-token }}
+        LINKS: ${{ steps.list.outputs.links }}
+        BASE_REF: ${{ inputs.base-ref }}
+        SERVER_URL: ${{ github.server_url }}
+        PR_NUMBER: ${{ inputs.pr-number || github.event.pull_request.number }}
+      run: bash "$GITHUB_ACTION_PATH/../_internal/lib/erd-comment.sh"
