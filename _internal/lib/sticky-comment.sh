@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Usage: sticky-comment.sh
 # Posts the pull request comment BODY, which must start with MARKER_PREFIX. By default it posts a new comment and
-# then hides every earlier bot comment that starts with MARKER_PREFIX as outdated; with STICKY=true it updates the
-# newest such comment in place instead.
+# then hides the newest 100 earlier bot comments that start with MARKER_PREFIX as outdated; with STICKY=true it
+# updates the newest such comment in place instead.
 # Environment: GH_TOKEN, GH_ENTERPRISE_TOKEN, MARKER_PREFIX, BODY, PR_NUMBER (empty when not a pull request), STICKY.
 # Writes comment-id and existing-body to GITHUB_OUTPUT.
 set -eo pipefail
@@ -60,7 +60,10 @@ fi
 
 # Hide only after the new comment exists, so a failed post never leaves the PR
 # without a visible comment. Comments newer than ours belong to a concurrent run.
-if ! OLDER=$(list_matches | jq -c --argjson id "$COMMENT_ID" '[ .[] | select(.id < $id) | .node_id ]'); then
+# nodes(ids:) rejects more than 100 ids, so only the newest 100 are looked up: earlier runs normally hid the
+# older ones. Not batched, which would query every earlier comment on each run, and not deleted, which would
+# lose the history.
+if ! OLDER=$(list_matches | jq -c --argjson id "$COMMENT_ID" '[ .[] | select(.id < $id) ] | .[-100:] | map(.node_id)'); then
   echo "::warning::sticky-comment: could not list the earlier comments to hide"
   exit 0
 fi
