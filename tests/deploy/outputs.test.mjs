@@ -214,6 +214,7 @@ for (const actionName of actions) {
     const result = await runDeploy(context, actionName, { deployRaw: raw, websites: [web] });
     assert.equal(result.code, 0, result.stderr);
     assert.equal(result.outputs.result, raw);
+    assert.match(result.stdout, /^::warning title=tailor deploy::.*not a single JSON value/m);
     assert.equal(result.outputs["app-url"], "https://backend.example.com/query");
     assert.deepEqual(JSON.parse(result.outputs["frontend-urls"]), { web: web.url });
   });
@@ -224,6 +225,20 @@ for (const actionName of actions) {
     assert.equal(result.code, 0, result.stderr);
     assert.equal(result.outputs.result, raw);
     assert.equal(result.outputs["forged-output"], undefined);
+  });
+
+  test(`${actionName}: warns when the SDK prints two JSON values`, async (context) => {
+    const raw = '{"status":"applied"}\n{"status":"applied"}';
+    const result = await runDeploy(context, actionName, { deployRaw: raw });
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.outputs.result, raw);
+    assert.match(result.stdout, /^::warning title=tailor deploy::.*not a single JSON value/m);
+  });
+
+  test(`${actionName}: does not warn when the SDK prints a single JSON object`, async (context) => {
+    const result = await runDeploy(context, actionName, { deployJson: deployed });
+    assert.equal(result.code, 0, result.stderr);
+    assert.doesNotMatch(result.stdout, /::warning/);
   });
 
   test(`${actionName}: annotates the run with the exit code when the deployment fails, as --json suppresses the SDK's own annotation`, async (context) => {

@@ -12,6 +12,12 @@ if [ "$CODE" -ne 0 ]; then
   exit "$CODE"
 fi
 
+# The result stays as the SDK printed it, so a deploy plugin that writes to stdout makes it unreadable for fromJSON. The
+# deployment has been applied by now, so only say why instead of failing the step.
+if ! printf '%s' "$RESULT" | jq -s -e 'length == 1' >/dev/null 2>&1; then
+  echo "::warning title=tailor deploy::The stdout of tailor deploy is not a single JSON value, so the result output cannot be read with fromJSON. A deploy plugin that writes to stdout causes this; a plugin should report through its logger."
+fi
+
 # A deploy plugin that writes to stdout puts more than one line into RESULT, which a plain result=... line would turn
 # into a malformed output after the deployment has already been applied.
 DELIMITER=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
