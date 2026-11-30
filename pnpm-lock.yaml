@@ -15,6 +15,7 @@
 			"devDependencies": {
 				"@changesets/cli": "3.0.3",
 				"@mizchi/actrun": "0.32.0",
+				"acorn": "8.19.0",
 				"yaml": "2.9.1",
 			},
 		},
@@ -241,6 +242,12 @@
 		"@pnpm/deps.graph-sequencer@1100.0.1": {
 			"integrity": "sha512-pOr5+q1fLYKwFN3LAJuGZEnfXDcQ73zqgDHMtGy+K+uIoUqyY+6MeDCWFwfu+4EFuq76I5EPFofoNAI+Bmmq4A==",
 			"engines": {"node": ">=22.13"},
+		},
+
+		"acorn@8.19.0": {
+			"integrity": "sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw==",
+			"engines": {"node": ">=0.4.0"},
+			"hasBin": true,
 		},
 
 		"cac@7.1.0": {
