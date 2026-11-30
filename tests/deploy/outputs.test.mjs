@@ -12,7 +12,41 @@ const execute = promisify(execFile);
 const repositoryRoot = fileURLToPath(new URL("../../", import.meta.url));
 const actions = ["deploy", "preview-deploy"];
 const web = { name: "web", url: "https://web.example.com" };
-const deployArguments = ["tailor", "deploy", "--yes"];
+const deployed = {
+  summary: { create: 1 },
+  status: "applied",
+  workspaceId: "workspace-123",
+  applications: [{
+    name: "backend",
+    url: "https://backend.example.com/query",
+    aiGateways: [],
+    staticWebsites: { "default-web": { name: "default-web", url: "https://default-web.example.com" } },
+    auth: { namespace: "auth", oauth2Clients: [{ name: "default", clientId: "client-id" }] },
+  }],
+  deployedHooks: [{ pluginId: "@tailor-platform/frontend", outputs: { frontends: [] } }],
+};
+
+const deployArguments = ["tailor", "deploy", "--yes", "--json"];
+
+function parseOutputs(source) {
+  const outputs = {};
+  const lines = source.split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  for (let index = 0; index < lines.length; index += 1) {
+    const multiline = lines[index].match(/^([\w-]+)<<(.+)$/);
+    if (multiline) {
+      const end = lines.indexOf(multiline[2], index + 1);
+      assert.notEqual(end, -1, `unterminated ${multiline[1]} output`);
+      outputs[multiline[1]] = lines.slice(index + 1, end).join("\n");
+      index = end;
+      continue;
+    }
+    const single = lines[index].match(/^([\w-]+)=(.*)$/);
+    assert.ok(single, `malformed output line: ${lines[index]}`);
+    outputs[single[1]] = single[2];
+  }
+  return outputs;
+}
 
 async function runDeploy(context, actionName, options = {}) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "deploy-outputs-"));
@@ -100,10 +134,7 @@ process.exit(2);
     },
   }).then((result) => ({ ...result, code: 0 }), (error) => error);
   const output = await readFile(outputFile, "utf8");
-  const outputs = Object.fromEntries(output.trimEnd().split("\n").filter(Boolean).map((line) => {
-    const separator = line.indexOf("=");
-    return [line.slice(0, separator), line.slice(separator + 1)];
-  }));
+  const outputs = parseOutputs(output);
   const calls = (await readFile(callsFile, "utf8")).trim().split("\n").filter(Boolean).map(JSON.parse);
   return { ...result, action, outputs, output, calls, project: await realpath(project) };
 }
@@ -131,7 +162,6 @@ for (const actionName of actions) {
       { args: ["tailor", "workspace", "app", "list", "--limit", "0", "--json"], cwd: result.project, workspace: "workspace-123", config },
       { args: ["tailor", "staticwebsite", "list", "--json"], cwd: result.project, workspace: "workspace-123", config },
     ]);
-    assert.match(result.stdout, /SDK without hook outputs/);
   });
 
   test(`${actionName}: returns {} when the workspace has no sites`, async (context) => {
@@ -145,8 +175,60 @@ for (const actionName of actions) {
     const url = 'https://web.example.com/?x="quoted"&y=1\nother=bad';
     const result = await runDeploy(context, actionName, { websites: [{ name, url }] });
     assert.equal(result.code, 0, result.stderr);
-    assert.equal(result.output.trimEnd().split("\n").length, 4);
+    assert.deepEqual(Object.keys(result.outputs).sort(), ["app-url", "app-urls", "console-urls", "frontend-urls", "result"]);
     assert.deepEqual(JSON.parse(result.outputs["frontend-urls"]), { [name]: url });
+  });
+
+  test(`${actionName}: publishes the tailor deploy --json result as it is`, async (context) => {
+    const result = await runDeploy(context, actionName, { deployJson: deployed });
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.outputs.result, JSON.stringify(deployed));
+  });
+
+  test(`${actionName}: publishes the result of an SDK that predates applications`, async (context) => {
+    const older = { summary: {}, status: "applied" };
+    const result = await runDeploy(context, actionName, { deployJson: older, websites: [web] });
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.outputs.result, JSON.stringify(older));
+    assert.deepEqual(JSON.parse(result.outputs["frontend-urls"]), { web: web.url });
+  });
+
+  test(`${actionName}: writes the result without output injection`, async (context) => {
+    const url = 'https://web.example.com/?x="quoted"\nforged-output=bad';
+    const hostile = { ...deployed, applications: [{ ...deployed.applications[0], url }] };
+    const result = await runDeploy(context, actionName, { deployJson: hostile });
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.outputs["forged-output"], undefined);
+    assert.equal(JSON.parse(result.outputs.result).applications[0].url, url);
+  });
+
+  test(`${actionName}: publishes the result byte for byte, whatever its spacing and number format`, async (context) => {
+    const raw = '{"status": "applied", "count": 1e3, "path": "a\\/b", "applications": []}';
+    const result = await runDeploy(context, actionName, { deployRaw: raw });
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.outputs.result, raw);
+  });
+
+  test(`${actionName}: still succeeds when the SDK prints more than the JSON object on stdout`, async (context) => {
+    const raw = 'output of a deploy plugin\n{"status":"applied"}';
+    const result = await runDeploy(context, actionName, { deployRaw: raw, websites: [web] });
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.outputs.result, raw);
+    assert.equal(result.outputs["app-url"], "https://backend.example.com/query");
+    assert.deepEqual(JSON.parse(result.outputs["frontend-urls"]), { web: web.url });
+  });
+
+  test(`${actionName}: annotates the run with the exit code when the deployment fails, as --json suppresses the SDK's own annotation`, async (context) => {
+    const result = await runDeploy(context, actionName, { deployStatus: 7 });
+    assert.equal(result.code, 7);
+    assert.match(result.stdout, /^::error title=tailor deploy::.*exit code 7/m);
+    assert.equal(result.output, "");
+  });
+
+  test(`${actionName}: emits no annotation when the deployment succeeds`, async (context) => {
+    const result = await runDeploy(context, actionName);
+    assert.equal(result.code, 0, result.stderr);
+    assert.doesNotMatch(result.stdout, /::error/);
   });
 
   for (const [name, options] of [
@@ -225,7 +307,7 @@ for (const actionName of ["deploy", "preview-deploy"]) {
     assert.equal(result.code, 0, result.stderr);
     assert.deepEqual(JSON.parse(result.outputs["app-urls"]), { [name]: `https://${domain}` });
     assert.equal(result.outputs["forged-output"], undefined);
-    assert.equal(result.output.trimEnd().split("\n").length, 4);
+    assert.deepEqual(Object.keys(result.outputs).sort(), ["app-url", "app-urls", "console-urls", "frontend-urls", "result"]);
   });
 
   for (const [name, options] of [
