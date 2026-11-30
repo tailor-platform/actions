@@ -6,8 +6,8 @@ import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
 
 const repositoryRoot = fileURLToPath(new URL("../", import.meta.url));
-const commentScript = /sticky-comment\.sh/;
-const forwarding = ["plan", "preview-comment", "preview-cleanup"];
+const commentScript = /(sticky|erd)-comment\.sh/;
+const forwarding = ["plan", "preview-comment", "preview-cleanup", "erd-schema-comment"];
 
 const load = async (name) => parse(await readFile(path.join(repositoryRoot, name, "action.yaml"), "utf8"));
 
