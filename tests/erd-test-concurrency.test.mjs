@@ -25,8 +25,9 @@ test("the test jobs that post the ERD comment are found", () => {
 });
 
 for (const { file, name, job } of jobsPostingErdComment) {
-  test(`${file}: ${name} never runs together with another job that posts the ERD comment on the same pull request`, () => {
+  test(`${file}: ${name} waits in the group shared by the jobs that post the ERD comment, without cancelling a running job or a waiting one`, () => {
     assert.match(job.concurrency?.group ?? "", sharedGroup);
     assert.equal(job.concurrency["cancel-in-progress"], false);
+    assert.equal(job.concurrency.queue, "max");
   });
 }
