@@ -87,10 +87,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          comments=$(gh api graphql \
-            -f query='query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { comments(first: 100) { nodes { isMinimized body } } } } }' \
+          comments=$(gh api graphql --paginate --slurp \
+            -f query='query($owner: String!, $repo: String!, $number: Int!, $endCursor: String) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { comments(first: 100, after: $endCursor) { pageInfo { hasNextPage endCursor } nodes { isMinimized body } } } } }' \
             -f owner="${GITHUB_REPOSITORY%/*}" -f repo="${GITHUB_REPOSITORY#*/}" -F number="$PR_NUMBER" |
-            jq --arg m "<!-- tailor-preview: $WORKSPACE_NAME " '[ .data.repository.pullRequest.comments.nodes[] | select(.body | startswith($m)) ]')
+            jq --arg m "<!-- tailor-preview: $WORKSPACE_NAME " '[ .[].data.repository.pullRequest.comments.nodes[] | select(.body | startswith($m)) ]')
           if [ "$(jq length <<<"$comments")" != "2" ]; then
             echo "::error::Expected the earlier comment and one new comment for $WORKSPACE_NAME"
             exit 1
