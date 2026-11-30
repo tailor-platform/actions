@@ -88,10 +88,12 @@ runs:
 
     - name: Post comment
       id: post
-      uses: tailor-platform/actions/_internal/sticky-comment@9dde14278f825531bc127c065f5666d2967ab0a7
-      with:
-        marker-prefix: "<!-- tailor-erd-preview -->"
-        body: ${{ steps.build.outputs.body }}
-        github-token: ${{ inputs.github-token }}
-        sticky: ${{ inputs.sticky }}
-        pr-number: ${{ inputs.pr-number }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_ENTERPRISE_TOKEN: ${{ inputs.github-token }}
+        MARKER_PREFIX: "<!-- tailor-erd-preview -->"
+        BODY: ${{ steps.build.outputs.body }}
+        STICKY: ${{ inputs.sticky }}
+        PR_NUMBER: ${{ inputs.pr-number || github.event.pull_request.number }}
+      run: bash "$GITHUB_ACTION_PATH/../lib/sticky-comment.sh"

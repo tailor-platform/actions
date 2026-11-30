@@ -234,12 +234,15 @@ runs:
 
     - name: Post plan comment
       if: inputs.workspace-id != '' && github.event_name == 'pull_request' && inputs.github-token != ''
-      uses: tailor-platform/actions/_internal/sticky-comment@9dde14278f825531bc127c065f5666d2967ab0a7
-      with:
-        marker-prefix: ${{ steps.comment-body.outputs.marker }}
-        body: ${{ steps.comment-body.outputs.body }}
-        github-token: ${{ inputs.github-token }}
-        sticky: ${{ inputs.sticky }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_ENTERPRISE_TOKEN: ${{ inputs.github-token }}
+        MARKER_PREFIX: ${{ steps.comment-body.outputs.marker }}
+        BODY: ${{ steps.comment-body.outputs.body }}
+        STICKY: ${{ inputs.sticky }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: bash "$GITHUB_ACTION_PATH/../_internal/lib/sticky-comment.sh"
 
     - name: Fail on plan error
       if: inputs.workspace-id != ''
