@@ -44,6 +44,12 @@ outputs:
   console-urls:
     description: JSON object mapping application names to Console URLs; {} when unavailable
     value: ${{ steps.applications.outputs.console-urls }}
+  result:
+    description: >-
+      The JSON that `tailor deploy --json` printed, exactly as the SDK printed it. Its structure
+      depends on the SDK version: an older SDK returns fewer fields and a newer one can add some,
+      so read only the fields that you need and allow for them to be missing.
+    value: ${{ steps.deploy.outputs.result }}
   app-url:
     description: Deprecated; will be removed in the next major version. Application URL (GraphQL endpoint) of the deployed workspace
     value: ${{ steps.deploy.outputs.app-url }}

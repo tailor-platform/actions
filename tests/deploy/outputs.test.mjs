@@ -273,6 +273,14 @@ for (const actionName of actions) {
   }
 }
 
+test("public deploy actions publish the result of the deploy step", async () => {
+  for (const name of ["deploy", "preview-deploy"]) {
+    const action = parse(await readFile(path.join(repositoryRoot, name, "action.yaml"), "utf8"));
+    assert.equal(action.outputs.result.value, "${{ steps.deploy.outputs.result }}", name);
+    assert.match(action.outputs.result.description, /depends on the SDK version/, name);
+  }
+});
+
 test("public workspace outputs retain their existing sources", async () => {
   const deploy = parse(await readFile(path.join(repositoryRoot, "deploy/action.yaml"), "utf8"));
   const preview = parse(await readFile(path.join(repositoryRoot, "preview-deploy/action.yaml"), "utf8"));
