@@ -93,7 +93,7 @@ runs:
 
     - name: Post comment
       id: comment
-      uses: tailor-platform/actions/_internal/erd-comment@77ed899a1c1ce70d82344f406a96930b295847ce
+      uses: tailor-platform/actions/_internal/erd-comment@e3a28b942cca1bbeb84ec80399023516e2b1f579
       with:
         links: ${{ steps.list.outputs.links }}
         base-ref: ${{ inputs.base-ref }}
