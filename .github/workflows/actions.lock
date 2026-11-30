@@ -149,7 +149,7 @@ dependencies:
         owner_id: 127912421
         repo_id: 1191288549
     'tailor-platform/actions@9dde14278f825531bc127c065f5666d2967ab0a7':
-        ref: 'feat/non-sticky-comments'
+        ref: 'main'
         commit: 'sha1-9dde14278f825531bc127c065f5666d2967ab0a7'
         owner_id: 127912421
         repo_id: 1191288549
