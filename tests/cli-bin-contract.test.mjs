@@ -11,7 +11,6 @@ import { parse } from "yaml";
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const executeFile = promisify(execFile);
 const directCliActions = [
-  "_internal/deploy/action.yaml",
   "_internal/erd-export/action.yaml",
   "drift-check/action.yaml",
   "env-check/action.yaml",
@@ -23,7 +22,7 @@ const directCliActions = [
   "preview-deploy/action.yaml",
   "staticwebsite-deploy/action.yaml",
 ];
-const directCliScripts = ["_internal/lib/sdk-setup.sh"];
+const directCliScripts = ["_internal/lib/deploy.sh", "_internal/lib/sdk-setup.sh"];
 const removedCliPattern = /\btailor-sdk\b(?!\/)/;
 const v2CliPattern = /(?<![.\w-])tailor(?![.\/\w-])/;
 
