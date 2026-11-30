@@ -218,6 +218,14 @@ for (const actionName of actions) {
     assert.deepEqual(JSON.parse(result.outputs["frontend-urls"]), { web: web.url });
   });
 
+  test(`${actionName}: keeps a line that looks like a delimiter and a line that looks like an output inside the result`, async (context) => {
+    const raw = '{"status":"applied"}\nEOF\nforged-output=bad';
+    const result = await runDeploy(context, actionName, { deployRaw: raw });
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.outputs.result, raw);
+    assert.equal(result.outputs["forged-output"], undefined);
+  });
+
   test(`${actionName}: annotates the run with the exit code when the deployment fails, as --json suppresses the SDK's own annotation`, async (context) => {
     const result = await runDeploy(context, actionName, { deployStatus: 7 });
     assert.equal(result.code, 7);
