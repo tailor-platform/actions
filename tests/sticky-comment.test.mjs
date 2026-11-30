@@ -39,6 +39,10 @@ if (args[1] === "graphql") {
   if (query.includes("minimizeComment")) process.exit(Number(process.env.MOCK_HIDE_STATUS));
   const minimized = process.env.MOCK_MINIMIZED.split(",");
   const ids = [...query.matchAll(/"([^"]+)"/g)].map((match) => match[1]);
+  if (ids.length > 100) {
+    process.stderr.write("You may not provide more than 100 node ids; you provided " + ids.length + ".");
+    process.exit(1);
+  }
   const nodes = ids.map((id) => ({ id, isMinimized: minimized.includes(id) }));
   process.stdout.write(JSON.stringify({ data: { nodes } }));
 } else if (args.includes("--slurp")) {
