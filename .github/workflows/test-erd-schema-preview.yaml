@@ -239,6 +239,11 @@ jobs:
           [ "$OUTCOME" = "failure" ] || { echo "::error::Expected the preview step to fail (namespace unreachable on both sides), got outcome='$OUTCOME'"; exit 1; }
 
   test-preview-and-comment:
+    # Not a group per workflow: this job and the test job of the ERD comment test post the same comment marker on the
+    # pull request, and one finds, updates or deletes the comment of the other when they overlap.
+    concurrency:
+      group: erd-comment-marker-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

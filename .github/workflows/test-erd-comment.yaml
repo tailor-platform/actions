@@ -17,6 +17,11 @@ permissions: {}
 
 jobs:
   test:
+    # Not a group per workflow: this job and test-preview-and-comment of the ERD schema test post the same comment
+    # marker on the pull request, and one finds, updates or deletes the comment of the other when they overlap.
+    concurrency:
+      group: erd-comment-marker-${{ github.event.pull_request.number || inputs.pr-number }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
