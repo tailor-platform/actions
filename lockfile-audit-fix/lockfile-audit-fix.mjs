@@ -395,8 +395,7 @@ function findOverridesBlock(lines) {
  * Edits pnpm-workspace.yaml's `overrides:` block by deleting whole lines,
  * not by parsing/re-serializing the file with a YAML library: this action
  * runs via `node "${{ github.action_path }}/lockfile-audit-fix.mjs"` with
- * no install step for its own dependencies, in both the composite action
- * itself and this repo's own unit-tests job, so it can only rely on
+ * no install step for its own dependencies, so it can only rely on
  * Node's built-in modules (matching parseImporters above, which parses
  * pnpm-lock.yaml's importers block as raw indented text for the same
  * reason). Deleting matched lines outright also guarantees every
