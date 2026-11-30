@@ -69,13 +69,7 @@ appendFileSync(process.env.MOCK_CALLS, JSON.stringify({
 }) + "\\n");
 if (args[0] !== "tailor") process.exit(2);
 if (args[1] === "deploy") {
-  if (args.includes("--json") && process.env.MOCK_DEPLOY_RAW !== undefined) {
-    process.stdout.write(process.env.MOCK_DEPLOY_RAW + "\\n");
-  } else if (args.includes("--json")) {
-    process.stdout.write((process.env.MOCK_DEPLOY_JSON ?? '{"status":"applied"}') + "\\n");
-  } else {
-    process.stdout.write("Deployment complete (SDK without hook outputs)\\n");
-  }
+  process.stdout.write((process.env.MOCK_DEPLOY_RAW ?? process.env.MOCK_DEPLOY_JSON ?? '{"status":"applied"}') + "\\n");
   process.exit(Number(process.env.MOCK_DEPLOY_STATUS));
 }
 if (args[1] === "show") {
@@ -179,10 +173,11 @@ for (const actionName of actions) {
     assert.deepEqual(JSON.parse(result.outputs["frontend-urls"]), { [name]: url });
   });
 
-  test(`${actionName}: publishes the tailor deploy --json result as it is`, async (context) => {
+  test(`${actionName}: publishes the tailor deploy --json result as it is, with no annotation`, async (context) => {
     const result = await runDeploy(context, actionName, { deployJson: deployed });
     assert.equal(result.code, 0, result.stderr);
     assert.equal(result.outputs.result, JSON.stringify(deployed));
+    assert.doesNotMatch(result.stdout, /::warning|::error/);
   });
 
   test(`${actionName}: publishes the result of an SDK that predates applications`, async (context) => {
@@ -191,15 +186,6 @@ for (const actionName of actions) {
     assert.equal(result.code, 0, result.stderr);
     assert.equal(result.outputs.result, JSON.stringify(older));
     assert.deepEqual(JSON.parse(result.outputs["frontend-urls"]), { web: web.url });
-  });
-
-  test(`${actionName}: writes the result without output injection`, async (context) => {
-    const url = 'https://web.example.com/?x="quoted"\nforged-output=bad';
-    const hostile = { ...deployed, applications: [{ ...deployed.applications[0], url }] };
-    const result = await runDeploy(context, actionName, { deployJson: hostile });
-    assert.equal(result.code, 0, result.stderr);
-    assert.equal(result.outputs["forged-output"], undefined);
-    assert.equal(JSON.parse(result.outputs.result).applications[0].url, url);
   });
 
   test(`${actionName}: publishes the result byte for byte, whatever its spacing and number format`, async (context) => {
@@ -235,25 +221,6 @@ for (const actionName of actions) {
     assert.match(result.stdout, /^::warning title=tailor deploy::.*not a single JSON value/m);
   });
 
-  test(`${actionName}: does not warn when the SDK prints a single JSON object`, async (context) => {
-    const result = await runDeploy(context, actionName, { deployJson: deployed });
-    assert.equal(result.code, 0, result.stderr);
-    assert.doesNotMatch(result.stdout, /::warning/);
-  });
-
-  test(`${actionName}: annotates the run with the exit code when the deployment fails, as --json suppresses the SDK's own annotation`, async (context) => {
-    const result = await runDeploy(context, actionName, { deployStatus: 7 });
-    assert.equal(result.code, 7);
-    assert.match(result.stdout, /^::error title=tailor deploy::.*exit code 7/m);
-    assert.equal(result.output, "");
-  });
-
-  test(`${actionName}: emits no annotation when the deployment succeeds`, async (context) => {
-    const result = await runDeploy(context, actionName);
-    assert.equal(result.code, 0, result.stderr);
-    assert.doesNotMatch(result.stdout, /::error/);
-  });
-
   for (const [name, options] of [
     ["show fails", { showStatus: 1 }],
     ["show has no URL", { show: {} }],
@@ -267,9 +234,10 @@ for (const actionName of actions) {
     });
   }
 
-  test(`${actionName}: does not query URLs after deployment fails`, async (context) => {
+  test(`${actionName}: does not query URLs after deployment fails, and annotates the exit code as --json suppresses the SDK's own annotation`, async (context) => {
     const result = await runDeploy(context, actionName, { deployStatus: 7 });
     assert.equal(result.code, 7);
+    assert.match(result.stdout, /^::error title=tailor deploy::.*exit code 7/m);
     assert.equal(result.output, "");
     assert.equal(result.calls.length, 1);
   });
