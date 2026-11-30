@@ -7,9 +7,10 @@ name: Test Create-Signed-PR Action
 # discards — that variable is one of its own reserved injections), so it's
 # free to run on every PR without any write permissions or risk to this
 # repository. Detailed request-body assertions (parents, base64 blob
-# content, force:true, ...) live in the unit-tests job's mock-server-based
-# node:test suite; this job only proves the composite action's
-# input-to-env mapping and output extraction work.
+# content, force:true, ...) live in create-signed-pr/create-signed-pr.test.mjs,
+# the mock-server-based node:test suite that ci.yaml's unit-tests job runs;
+# this job only proves the composite action's input-to-env mapping and
+# output extraction work.
 
 on:
   pull_request:
@@ -25,23 +26,6 @@ on:
 permissions: {}
 
 jobs:
-  unit-tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 26.13.1
-
-      - name: Run unit tests
-        run: node --test create-signed-pr/*.test.mjs
-
   test-composite-action-wiring:
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -27,7 +27,7 @@ jobs:
           node-version: 26.13.1
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: node --test '**/*.test.mjs'
+      - run: pnpm test:unit
 
   internal-refs:
     runs-on: ubuntu-latest
