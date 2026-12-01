@@ -104,6 +104,7 @@ The cache key holds a hash of the lockfile, which the SDK uses to discard the wh
 | `workspace-id` | Workspace ID passed in |
 | `app-urls` | JSON object mapping every application name in the workspace to its base URL, for example `{"core":"https://core.example.com","portal":"https://portal.example.com"}`. `{}` when there are no applications. |
 | `console-urls` | JSON object mapping application names to Console URLs; `{}` when unavailable. Uses `TAILOR_PLATFORM_CONSOLE_URL`, otherwise the origin of `TAILOR_PLATFORM_URL` with its first hostname label replaced by `console`, otherwise `https://console.tailor.tech`. No additional API lookup. |
+| `result` | The JSON that `tailor deploy --json` printed, exactly as the SDK printed it. Its structure depends on the SDK version, so read only the fields that you need and allow for them to be missing. |
 | `app-url` | **Deprecated**, will be removed in the next major version. Application URL (GraphQL endpoint) of the deployed workspace. Available to subsequent steps, e.g. for passing to a static website build slot. |
 | `frontend-urls` | **Deprecated**, will be removed in the next major version. JSON object mapping all static website names in the workspace to URLs, e.g. `{"web":"https://web.example.com"}`. `{}` when no static websites exist. |
 
@@ -419,6 +420,7 @@ jobs:
 | `workspace-name` | Full workspace name (e.g. `my-app-pr-42`) |
 | `app-urls` | JSON object mapping every application name in the workspace to its base URL, for example `{"core":"https://core.example.com","portal":"https://portal.example.com"}`. `{}` when there are no applications. |
 | `console-urls` | JSON object mapping application names to Console URLs; `{}` when unavailable. Uses `TAILOR_PLATFORM_CONSOLE_URL`, otherwise the origin of `TAILOR_PLATFORM_URL` with its first hostname label replaced by `console`, otherwise `https://console.tailor.tech`. No additional API lookup. |
+| `result` | The JSON that `tailor deploy --json` printed, exactly as the SDK printed it. Its structure depends on the SDK version, so read only the fields that you need and allow for them to be missing. |
 | `app-url` | **Deprecated**, will be removed in the next major version. Application URL (GraphQL endpoint) of the preview workspace |
 | `frontend-urls` | **Deprecated**, will be removed in the next major version. JSON object mapping all static website names in the workspace to URLs, e.g. `{"web":"https://web.example.com"}`. `{}` when no static websites exist. |
 
