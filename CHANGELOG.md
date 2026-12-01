@@ -1,5 +1,12 @@
 # tailor-platform-actions
 
+## 2.10.1
+
+### Patch Changes
+
+- 78f8690: `plan`, `preview-comment`, `preview-cleanup` and `erd-schema-comment` now read the PR comment logic from the same checkout as the action instead of a separately pinned internal action. Their inputs, outputs and behavior are unchanged. A fix to the comment step now reaches them in the same release, without a second pull request to raise the internal pins.
+- bc4f4fa: `deploy`, `plan`, `preview-cleanup` and `preview-deploy` now read the SDK setup, and `deploy` and `preview-deploy` the deploy step, from the same checkout as the action instead of a separately pinned internal action. Their inputs and outputs are unchanged. A fix to either step now reaches them in the same release, without a second pull request to raise the internal pins.
+
 ## 2.10.0
 
 ### Minor Changes
