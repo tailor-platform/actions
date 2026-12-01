@@ -9,7 +9,8 @@
   "timezone": "Asia/Tokyo",
   "schedule": ["* 9-18 * * 1-5"],
   "constraints": {
-    "ghActionsLock": "v0.5.1"
+    "ghActionsLock": "v0.5.1",
+    "pnpm": "12.24.0"
   },
   "customManagers": [
     {
@@ -19,6 +20,14 @@
       "matchStrings": ["\"ghActionsLock\": \"(?<currentValue>v[\\d.]+)\""],
       "depNameTemplate": "github/gh-actions-lock",
       "datasourceTemplate": "github-releases"
+    },
+    {
+      "customType": "regex",
+      "description": "Keep the pnpm version that Renovate regenerates pnpm-lock.yaml with in step with the version the workflows pin: pnpm 10 and 11 rewrite the lockfile.format v13 file back to v9",
+      "managerFilePatterns": ["/^renovate\\.json$/"],
+      "matchStrings": ["\"pnpm\": \"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""],
+      "depNameTemplate": "pnpm",
+      "datasourceTemplate": "npm"
     },
     {
       "customType": "regex",
