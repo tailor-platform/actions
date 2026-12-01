@@ -55,12 +55,13 @@ runs:
   using: composite
   steps:
     - name: Set up Tailor SDK
-      uses: tailor-platform/actions/_internal/sdk-setup@053ee1c31460fc04639c466e5f483ea3150a9a31
-      with:
-        platform-client-id: ${{ inputs.platform-client-id }}
-        platform-client-secret: ${{ inputs.platform-client-secret }}
-        package-manager: ${{ inputs.package-manager }}
-        working-directory: ${{ inputs.working-directory }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        PLATFORM_CLIENT_ID: ${{ inputs.platform-client-id }}
+        PLATFORM_CLIENT_SECRET: ${{ inputs.platform-client-secret }}
+        PACKAGE_MANAGER: ${{ inputs.package-manager }}
+      run: bash "$GITHUB_ACTION_PATH/../_internal/lib/sdk-setup.sh"
 
     - name: Validate workspace-id
       shell: bash
@@ -89,10 +90,11 @@ runs:
 
     - name: Deploy
       id: deploy
-      uses: tailor-platform/actions/_internal/deploy@053ee1c31460fc04639c466e5f483ea3150a9a31
-      with:
-        workspace-id: ${{ inputs.workspace-id }}
-        working-directory: ${{ inputs.working-directory }}
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        TAILOR_PLATFORM_WORKSPACE_ID: ${{ inputs.workspace-id }}
+      run: bash "$GITHUB_ACTION_PATH/../_internal/lib/deploy.sh"
 
     - name: Resolve bundle cache key
       id: bundle-cache-key

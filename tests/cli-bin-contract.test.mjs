@@ -11,9 +11,7 @@ import { parse } from "yaml";
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const executeFile = promisify(execFile);
 const directCliActions = [
-  "_internal/deploy/action.yaml",
   "_internal/erd-export/action.yaml",
-  "_internal/sdk-setup/action.yaml",
   "drift-check/action.yaml",
   "env-check/action.yaml",
   "erd-schema-preview/action.yaml",
@@ -24,6 +22,7 @@ const directCliActions = [
   "preview-deploy/action.yaml",
   "staticwebsite-deploy/action.yaml",
 ];
+const directCliScripts = ["_internal/lib/deploy.sh", "_internal/lib/sdk-setup.sh"];
 const removedCliPattern = /\btailor-sdk\b(?!\/)/;
 const v2CliPattern = /(?<![.\w-])tailor(?![.\/\w-])/;
 
@@ -162,7 +161,12 @@ function actionExecutionSurfaces(action) {
   return { indirectValues, scripts };
 }
 
-function verifyActionSources(actionSources, expectedDirectCliActions = directCliActions) {
+function verifyActionSources(
+  actionSources,
+  expectedDirectCliActions = directCliActions,
+  scriptSources = new Map(),
+  expectedDirectCliScripts = [],
+) {
   assert.notEqual(actionSources.size, 0, "no action definitions were found");
   const parsedActions = new Map();
 
@@ -186,6 +190,16 @@ function verifyActionSources(actionSources, expectedDirectCliActions = directCli
       `${relativePath} does not invoke the tailor CLI`,
     );
   }
+
+  for (const [relativePath, source] of scriptSources) {
+    assert(!invokesCli(source, removedCliPattern), `${relativePath} invokes the removed tailor-sdk CLI binary`);
+  }
+
+  for (const relativePath of expectedDirectCliScripts) {
+    const source = scriptSources.get(relativePath);
+    assert.notEqual(source, undefined, `expected CLI script is missing: ${relativePath}`);
+    assert(invokesCli(source, v2CliPattern), `${relativePath} does not invoke the tailor CLI`);
+  }
 }
 
 async function discoverActionSources(directory) {
@@ -202,6 +216,18 @@ async function discoverActionSources(directory) {
   }
 
   return actionSources;
+}
+
+async function discoverScriptSources(directory) {
+  const scriptSources = new Map();
+  const { stdout } = await executeFile("git", ["ls-files", "-z"], { cwd: directory });
+  const scriptPaths = stdout.split("\0").filter((relativePath) => /^_internal\/lib\/[^/]+\.sh$/.test(relativePath));
+
+  for (const relativePath of scriptPaths) {
+    scriptSources.set(relativePath, await fs.readFile(path.join(directory, relativePath), "utf8"));
+  }
+
+  return scriptSources;
 }
 
 test("accepts v2 Tailor CLI invocations", () => {
@@ -485,6 +511,75 @@ test("discovers only action definitions tracked by Git", async (context) => {
   assert.deepEqual([...actionSources.keys()], ["tracked/action.yaml"]);
 });
 
+test("accepts a v2 CLI invocation in a shared script", () => {
+  verifyActionSources(
+    new Map([["valid/action.yaml", "runs:\n  steps:\n    - run: pnpm exec tailor deploy\n"]]),
+    ["valid/action.yaml"],
+    new Map([["_internal/lib/login.sh", "#!/usr/bin/env bash\n$RUN tailor login --machine-user\n"]]),
+    ["_internal/lib/login.sh"],
+  );
+});
+
+test("rejects the removed CLI binary invoked from a shared script", () => {
+  assert.throws(
+    () =>
+      verifyActionSources(
+        new Map([["valid/action.yaml", "runs:\n  steps:\n    - run: tailor deploy\n"]]),
+        ["valid/action.yaml"],
+        new Map([["_internal/lib/stale.sh", "#!/usr/bin/env bash\nFOO=1 tailor-sdk login\n"]]),
+        [],
+      ),
+    /_internal\/lib\/stale\.sh invokes the removed tailor-sdk CLI binary/,
+  );
+});
+
+test("rejects a missing expected CLI script", () => {
+  assert.throws(
+    () =>
+      verifyActionSources(
+        new Map([["valid/action.yaml", "runs:\n  steps:\n    - run: tailor deploy\n"]]),
+        ["valid/action.yaml"],
+        new Map(),
+        ["_internal/lib/missing.sh"],
+      ),
+    /expected CLI script is missing: _internal\/lib\/missing\.sh/,
+  );
+});
+
+test("does not accept a shell message in a shared script as CLI execution evidence", () => {
+  assert.throws(
+    () =>
+      verifyActionSources(
+        new Map([["valid/action.yaml", "runs:\n  steps:\n    - run: tailor deploy\n"]]),
+        ["valid/action.yaml"],
+        new Map([["_internal/lib/message.sh", "#!/usr/bin/env bash\n# tailor login\necho 'tailor must be installed'\n"]]),
+        ["_internal/lib/message.sh"],
+      ),
+    /_internal\/lib\/message\.sh does not invoke the tailor CLI/,
+  );
+});
+
+test("discovers only shared scripts tracked by Git", async (context) => {
+  const temporaryRepository = await fs.mkdtemp(path.join(os.tmpdir(), "cli-bin-contract-scripts-"));
+  context.after(() => fs.rm(temporaryRepository, { force: true, recursive: true }));
+
+  await fs.mkdir(path.join(temporaryRepository, "_internal/lib"), { recursive: true });
+  await fs.mkdir(path.join(temporaryRepository, "other"), { recursive: true });
+  await fs.writeFile(path.join(temporaryRepository, "_internal/lib/tracked.sh"), "tailor login\n");
+  await fs.writeFile(path.join(temporaryRepository, "_internal/lib/untracked.sh"), "tailor-sdk login\n");
+  await fs.writeFile(path.join(temporaryRepository, "other/outside.sh"), "tailor-sdk login\n");
+  await executeFile("git", ["init", "--quiet"], { cwd: temporaryRepository });
+  await executeFile("git", ["add", "_internal/lib/tracked.sh", "other/outside.sh"], { cwd: temporaryRepository });
+
+  const scriptSources = await discoverScriptSources(temporaryRepository);
+  assert.deepEqual([...scriptSources.keys()], ["_internal/lib/tracked.sh"]);
+});
+
 test("all v2 action definitions use the v2 CLI contract", async () => {
-  verifyActionSources(await discoverActionSources(repositoryRoot));
+  verifyActionSources(
+    await discoverActionSources(repositoryRoot),
+    directCliActions,
+    await discoverScriptSources(repositoryRoot),
+    directCliScripts,
+  );
 });
