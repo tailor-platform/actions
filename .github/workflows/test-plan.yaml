@@ -5,6 +5,7 @@ on:
     paths:
       - "plan/**"
       - "_internal/lib/bundle-cache.mjs"
+      - "_internal/lib/destructive-changes.sh"
       - "tests/deploy/**"
       - ".github/workflows/test-plan.yaml"
   push:

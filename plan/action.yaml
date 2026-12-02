@@ -202,7 +202,9 @@ runs:
       id: comment-body
       if: inputs.workspace-id != '' && github.event_name == 'pull_request' && inputs.github-token != ''
       shell: bash
+      working-directory: ${{ inputs.working-directory }}
       env:
+        TAILOR_PLATFORM_WORKSPACE_ID: ${{ inputs.workspace-id }}
         WORKSPACE_ID: ${{ inputs.workspace-id }}
         LABEL: ${{ inputs.label }}
         DRY_RUN_OUTPUT: ${{ steps.dry-run.outputs.output }}
@@ -216,15 +218,21 @@ runs:
         MARKER="<!-- tailor-plan: $KEY -->"
         echo "marker=$MARKER" >> "$GITHUB_OUTPUT"
 
-        if [ "$DRY_RUN_EXIT_CODE" = "0" ]; then STATUS="✅"; else STATUS="❌"; fi
+        WARNING=""
+        if [ "$DRY_RUN_EXIT_CODE" = "0" ]; then
+          STATUS="✅"
+          WARNING=$(bash "$GITHUB_ACTION_PATH/../_internal/lib/destructive-changes.sh")
+        else
+          STATUS="❌"
+        fi
         OUTPUT="$DRY_RUN_OUTPUT"
-        MAX_OUTPUT=60000
+        MAX_OUTPUT=$((60000 - ${#WARNING}))
         if [ "${#OUTPUT}" -gt "$MAX_OUTPUT" ]; then
           NOTE=$(printf '[output truncated to the last %s characters — see the job'\''s step summary for the full plan]' "$MAX_OUTPUT")
           OUTPUT=$(printf '%s\n\n%s' "$NOTE" "${OUTPUT: -$MAX_OUTPUT}")
         fi
-        CONTENT=$(printf '### %s Tailor Platform Plan (%s)\n\n<details>\n<summary>Plan output (exit code: %s)</summary>\n\n```\n%s\n```\n\n</details>' \
-          "$STATUS" "$KEY" "$DRY_RUN_EXIT_CODE" "$OUTPUT")
+        CONTENT=$(printf '### %s Tailor Platform Plan (%s)\n\n%s<details>\n<summary>Plan output (exit code: %s)</summary>\n\n```\n%s\n```\n\n</details>' \
+          "$STATUS" "$KEY" "${WARNING:+$WARNING$'\n\n'}" "$DRY_RUN_EXIT_CODE" "$OUTPUT")
 
         EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
         {
