@@ -29,9 +29,15 @@ JQ_DEFS='
   def alert: "[!WARNING]\n" + join("\n\n") | split("\n") | map("> " + . | rtrimstr(" ")) | join("\n");
 '
 # Lines that are not the plan come from package managers (Yarn 1) and from plugins that write to stdout.
-if PLAN=$($TAILOR_RUN tailor deploy --dry-run --yes --json) && WARNING=$(printf '%s\n' "$PLAN" | jq -Rnr "$JQ_DEFS"'
+# The JSON dry-run reads the workspace again. When counts differ, fall back to the text shown in the comment.
+if PLAN=$($TAILOR_RUN tailor deploy --dry-run --yes --json) && WARNING=$(printf '%s\n' "$PLAN" | jq -Rnr \
+    --arg has_summaries "${SUMMARIES:+yes}" --argjson deletes "$DELETES" --argjson replaces "$REPLACES" "$JQ_DEFS"'
     [inputs | fromjson? | select(type == "object" and (.changes | type) == "array")]
     | last // error("no plan") | .changes
+    | if $has_summaries == "yes" and (
+        (map(select(.action == "delete")) | length) != $deletes or
+        (map(select(.action == "replace")) | length) != $replaces
+      ) then [] else . end
     | [
         (map(select(.action == "delete")) | section("Deletes")),
         (map(select(.action == "replace")) | section("Replaces"))
