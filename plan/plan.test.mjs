@@ -222,12 +222,47 @@ for (const [name, text] of [
 for (const [name, summaries] of [
   ["only the first of several configs deletes", [summaryLine(1), summaryLine(0)]],
   ["only the last of several configs deletes", [summaryLine(0), summaryLine(1)]],
-  ["the number of deletions ends in 0", [summaryLine(10)]],
   ["the summary line has another form", ["Plan: nothing to see"]],
 ]) {
   test(`lists the resources when ${name}`, async (t) => {
     const { body } = await runCommentStep(t, { text: planText(...summaries), stdout: planJson([gone]) });
     assert.match(body, /^> - `main\/Gone` /m);
+  });
+}
+
+test("lists the resources when the number of deletions ends in 0", async (t) => {
+  const text = planText(summaryLine(10));
+  const changes = Array.from({ length: 10 }, (_, index) => ({ ...gone, name: `T${index}` }));
+  const { body, calls } = await runCommentStep(t, { text, stdout: planJson(changes) });
+  assert.match(body, /^> \*\*Deletes 10 resources\*\*$/m);
+  assert.equal(body.match(/^> - `/gm).length, 10);
+  assert.deepEqual(calls, ["ws tailor deploy --dry-run --yes --json"]);
+});
+
+for (const [name, text, changes, warnings] of [
+  [
+    "lists fewer deletions",
+    planText(summaryLine(1), summaryLine(2)),
+    [gone],
+    ["**Deletes 3 resources**"],
+  ],
+  [
+    "omits a replacement but keeps the deletion count",
+    planText(summaryLine(2, ", 1 to replace")),
+    [gone, { ...gone, name: "Another" }],
+    ["**Deletes 2 resources**", "", "**Replaces 1 resource**"],
+  ],
+  [
+    "adds a deletion but keeps the replacement count",
+    planText(summaryLine(0, ", 1 to replace")),
+    [gone, web],
+    ["**Replaces 1 resource**"],
+  ],
+]) {
+  test(`warns with the counts of the text plan when the JSON dry-run ${name}`, async (t) => {
+    const { body, calls } = await runCommentStep(t, { text, stdout: planJson(changes) });
+    assert.equal(body, withWarning([...warnings, "", "Could not list their names. See the plan output."], text));
+    assert.deepEqual(calls, ["ws tailor deploy --dry-run --yes --json"]);
   });
 }
 
