@@ -73,6 +73,37 @@ function render(plan) {
   return lines.join("\n");
 }
 
+const multiline = (value) => typeof value === "string" ? value.replace(/[\x00-\x09\x0b-\x1f\x7f]/g, " ") : "";
+
+// `--json` makes the CLI report a failure as one JSON line on stderr and skip the `::error` annotation it prints
+// otherwise, so rebuild both from the envelope instead of rerunning the dry run without `--json`.
+function readCliError(line) {
+  try {
+    const { error } = JSON.parse(line);
+    if (error && typeof error.code === "string" && typeof error.message === "string") {
+      const detail = (label, value) => typeof value === "string" && value ? [`  ${label}: ${multiline(value)}`] : [];
+      return [`Error [${safeText(error.code)}]: ${multiline(error.message)}`,
+        ...detail("Details", error.details), ...detail("Suggestion", error.suggestion)].join("\n");
+    }
+  } catch {
+    // Not JSON: leave the line as it is.
+  }
+  return undefined;
+}
+
+function renderFailure(stderr) {
+  const annotations = [];
+  const text = stderr.split(/\r?\n/).map((line) => {
+    const message = readCliError(line);
+    if (!message) return line;
+    const code = message.match(/^Error \[(.*?)\]: /)[1];
+    const escaped = message.replaceAll("%", "%25").replaceAll("\n", "%0A");
+    annotations.push(`::error title=${code.replace(/[%:,]/g, "")}::${escaped}`);
+    return message;
+  }).join("\n");
+  return { text, annotations };
+}
+
 function inlineCode(value) {
   return `\`${value.replaceAll("`", "’")}\``;
 }
@@ -109,10 +140,11 @@ for (const line of stdout.split(/\r?\n/)) {
 }
 const missingPlan = "Could not read the JSON plan. See the job log for diagnostics.";
 const planOutput = plan ? render(plan) : exitCode === "0" ? missingPlan : "";
-const output = [chatter.join("\n").trimEnd(), planOutput, stderr.trimEnd()].filter(Boolean).join("\n");
+const failure = exitCode === "0" ? { text: stderr, annotations: [] } : renderFailure(stderr);
+const output = [chatter.join("\n").trimEnd(), planOutput, failure.text.trimEnd()].filter(Boolean).join("\n");
 const warning = exitCode !== "0" ? "" : plan ? renderWarning(plan) : quoteWarning(missingPlan);
 
-console.log(output);
+console.log([output, ...failure.annotations].join("\n"));
 const delimiter = randomUUID();
 appendFileSync(githubOutput,
   `exit-code=${exitCode}\noutput<<${delimiter}\n${output}\n${delimiter}\nwarning<<${delimiter}\n${warning}\n${delimiter}\n`,

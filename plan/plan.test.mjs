@@ -106,19 +106,36 @@ test("passes the token to the step through an environment variable rather than i
   assert.doesNotMatch(mergeStep.run, /\$\{\{/);
 });
 
-test("prints the dry-run output, including the CLI's error annotation, to the job log when the dry-run fails", async (t) => {
-  const { log, exitCode, warning } = await runDryRunStep(t, {
-    stderr: [
-      'Error [WORKSPACE_NOT_FOUND]: Workspace "ws" was not found.',
-      '::error title=WORKSPACE_NOT_FOUND::Workspace "ws" was not found.',
-      "",
-    ].join("\n"),
-    status: 1,
-  });
+const cliError = JSON.stringify({ error: {
+  code: "WORKSPACE_NOT_FOUND",
+  message: 'Workspace "ws" was not found.',
+  details: "Check the workspace-id input.",
+  suggestion: "Run tailor workspace list.",
+} }) + "\n";
+
+test("turns the CLI's JSON error into readable text and an error annotation in the job log when the dry-run fails", async (t) => {
+  const { log, exitCode, warning } = await runDryRunStep(t, { stderr: cliError, status: 1 });
   assert.match(log, /^Error \[WORKSPACE_NOT_FOUND\]: Workspace "ws" was not found\.$/m);
-  assert.match(log, /^::error title=WORKSPACE_NOT_FOUND::/m);
+  assert.match(log, /^ {2}Details: Check the workspace-id input\.$/m);
+  assert.match(log, /^ {2}Suggestion: Run tailor workspace list\.$/m);
+  assert.match(log, /^::error title=WORKSPACE_NOT_FOUND::Error \[WORKSPACE_NOT_FOUND\]: Workspace "ws" was not found\.%0A {2}Details: /m);
+  assert.doesNotMatch(log, /"error":/);
   assert.equal(exitCode, "1");
   assert.equal(warning, "");
+});
+
+test("shows the CLI's JSON error as readable text, without the annotation, in the PR comment and step summary", async (t) => {
+  const { comment, summary } = await runPresentation(t, { stderr: cliError, status: 1 });
+  for (const text of [comment, summary]) {
+    assert.match(text, /Error \[WORKSPACE_NOT_FOUND\]: Workspace "ws" was not found\./);
+    assert.doesNotMatch(text, /"error":|::error/);
+  }
+});
+
+test("keeps stderr lines that are not the CLI's JSON error as they are", async (t) => {
+  const { log } = await runDryRunStep(t, { stderr: `warn: slow\n${cliError}{"not":"an error"}\n`, status: 1 });
+  assert.match(log, /^warn: slow$/m);
+  assert.match(log, /^\{"not":"an error"\}$/m);
 });
 
 test("tells how to provision the workspace when workspace-id is empty, since deploy refuses an empty one", async (t) => {
@@ -262,6 +279,16 @@ test("caps names in the warning and truncates the PR details without truncating 
 test("runs the JSON dry-run against the planned workspace from the project directory", () => {
   assert.equal(dryRunStep["working-directory"], "${{ inputs.working-directory }}");
   assert.equal(dryRunStep.env.TAILOR_PLATFORM_WORKSPACE_ID, "${{ inputs.workspace-id }}");
+});
+
+test("builds the comment without a project directory or workspace, since it no longer runs tailor", () => {
+  assert.equal(commentStep["working-directory"], undefined);
+  assert.equal(commentStep.env.TAILOR_PLATFORM_WORKSPACE_ID, undefined);
+});
+
+test("takes the warning from the dry-run output without checking the exit code a second time", () => {
+  assert.match(commentStep.run, /^WARNING="\$PLAN_WARNING"$/m);
+  assert.doesNotMatch(commentStep.run, /WARNING=""/);
 });
 
 test("fails the job for a failed plan only", async () => {

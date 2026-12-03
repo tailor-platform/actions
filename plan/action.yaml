@@ -194,7 +194,6 @@ runs:
       id: comment-body
       if: inputs.workspace-id != '' && github.event_name == 'pull_request' && inputs.github-token != ''
       shell: bash
-      working-directory: ${{ inputs.working-directory }}
       env:
         WORKSPACE_ID: ${{ inputs.workspace-id }}
         LABEL: ${{ inputs.label }}
@@ -210,13 +209,8 @@ runs:
         MARKER="<!-- tailor-plan: $KEY -->"
         echo "marker=$MARKER" >> "$GITHUB_OUTPUT"
 
-        WARNING=""
-        if [ "$DRY_RUN_EXIT_CODE" = "0" ]; then
-          STATUS="✅"
-          WARNING="$PLAN_WARNING"
-        else
-          STATUS="❌"
-        fi
+        WARNING="$PLAN_WARNING"
+        if [ "$DRY_RUN_EXIT_CODE" = "0" ]; then STATUS="✅"; else STATUS="❌"; fi
         OUTPUT="$DRY_RUN_OUTPUT"
         MAX_OUTPUT=$((60000 - ${#WARNING}))
         if [ "${#OUTPUT}" -gt "$MAX_OUTPUT" ]; then
