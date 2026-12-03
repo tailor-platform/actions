@@ -117,19 +117,11 @@ runs:
       env:
         TAILOR_PLATFORM_WORKSPACE_ID: ${{ inputs.workspace-id }}
       run: |
-        set +e
-        OUTPUT=$($TAILOR_RUN tailor deploy --dry-run --yes 2>&1)
-        EXIT_CODE=$?
-        set -e
-
-        echo "$OUTPUT"
-
-        echo "exit-code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
-
-        EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
-        echo "output<<$EOF" >> "$GITHUB_OUTPUT"
-        echo "$OUTPUT" >> "$GITHUB_OUTPUT"
-        echo "$EOF" >> "$GITHUB_OUTPUT"
+        TMP=$(mktemp -d)
+        trap 'rm -rf "$TMP"' EXIT
+        EXIT_CODE=0
+        $TAILOR_RUN tailor deploy --dry-run --yes --json > "$TMP/stdout" 2> "$TMP/stderr" || EXIT_CODE=$?
+        node "$GITHUB_ACTION_PATH/render-plan.mjs" "$TMP/stdout" "$TMP/stderr" "$EXIT_CODE" "$GITHUB_OUTPUT"
 
     - name: Resolve bundle cache key
       id: bundle-cache-key
@@ -204,9 +196,9 @@ runs:
       shell: bash
       working-directory: ${{ inputs.working-directory }}
       env:
-        TAILOR_PLATFORM_WORKSPACE_ID: ${{ inputs.workspace-id }}
         WORKSPACE_ID: ${{ inputs.workspace-id }}
         LABEL: ${{ inputs.label }}
+        PLAN_WARNING: ${{ steps.dry-run.outputs.warning }}
         DRY_RUN_OUTPUT: ${{ steps.dry-run.outputs.output }}
         DRY_RUN_EXIT_CODE: ${{ steps.dry-run.outputs.exit-code }}
       run: |
@@ -221,7 +213,7 @@ runs:
         WARNING=""
         if [ "$DRY_RUN_EXIT_CODE" = "0" ]; then
           STATUS="✅"
-          WARNING=$(bash "$GITHUB_ACTION_PATH/../_internal/lib/destructive-changes.sh")
+          WARNING="$PLAN_WARNING"
         else
           STATUS="❌"
         fi

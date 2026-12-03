@@ -1,0 +1,5 @@
+---
+"tailor-platform-actions": patch
+---
+
+Run the SDK's JSON dry-run only once. The `plan` action renders the PR comment, job summary, and destructive-change warning from the same report, so a change to the workspace between reads can no longer make the warning disagree with the details. The dry-run exit status and CLI diagnostics are preserved.
