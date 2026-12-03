@@ -12,10 +12,12 @@ const safeText = (value) => typeof value === "string" ? value.replace(/[\x00-\x1
 function parsePlan(line) {
   try {
     const value = JSON.parse(line);
-    if (value && Object.keys(actions).every((key) => count(value.summary?.[key])) &&
-        Array.isArray(value.changes) && value.changes.every((entry) =>
-          entry && Object.hasOwn(actions, entry.action) && typeof entry.name === "string")) {
-      return value;
+    if (value && Array.isArray(value.changes) && value.changes.every((entry) =>
+        entry && Object.hasOwn(actions, entry.action) && typeof entry.name === "string")) {
+      // Payloads without a summary (or with a partial one) still list every change, so count from the list.
+      const summary = Object.fromEntries(Object.keys(actions).map((key) => [key,
+        count(value.summary?.[key]) ? value.summary[key] : value.changes.filter((entry) => entry.action === key).length]));
+      return { ...value, summary: { ...value.summary, ...summary } };
     }
   } catch {
     // Package managers and plugins can print other lines to stdout.

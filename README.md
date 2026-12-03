@@ -195,7 +195,7 @@ When `github-token` is provided and the event is a pull request, the action post
 - ✅ **Success**: Shows the planned changes
 - ❌ **Failure**: Shows the error output
 
-When the plan deletes or replaces resources, the comment shows a warning above the folded output. It lists the deletions and the replacements separately, with their counts and up to 50 resource names each. When the names cannot be read, it shows the counts alone, and when the plan's summary line cannot be read either, it says that it could not tell. The warning does not change the job's result.
+When the plan deletes or replaces resources, the comment shows a warning above the folded output. It lists the deletions and the replacements separately, with their counts and up to 50 resource names each. When the plan lists fewer names than its counts, it shows the counts alone, and when the JSON plan cannot be read at all, it says "Could not read the JSON plan". The folded output is a flat list of the plan's resources, without the SDK's per-type headings or text-only sub-diffs. The warning does not change the job's result.
 
 When `workspace-id` is not set, no PR comment is posted — the step summary records the "not yet provisioned" state instead.
 

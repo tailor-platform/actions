@@ -196,6 +196,14 @@ test("supports old JSON plans without optional fields and shows no destructive w
   assert.match(comment, /Plan: 0 to create, 0 to update, 0 to delete/);
 });
 
+test("warns about deletions of an old JSON plan that has no summary", async (t) => {
+  const stdout = JSON.stringify({ changes: [gone] }) + "\n";
+  const { comment } = await runPresentation(t, { stdout });
+  assert.match(comment, /Deletes 1 resource/);
+  assert.match(comment, /`main\/Gone`/);
+  assert.match(comment, /Plan: 0 to create, 0 to update, 1 to delete/);
+});
+
 test("renders newer JSON fields when present", async (t) => {
   const { comment } = await runPresentation(t, { stdout: planJson([{ ...gone, action: "update", forcedBySdkVersion: true }], {
     summary: { create: 0, update: 1, delete: 0, replace: 0, forcedBySdkVersion: 1, labelRefreshes: 2 },
