@@ -50,20 +50,31 @@ async function runMergeStep(t, env) {
 async function runDryRunStep(t, { stdout = "", stderr = "", status = 0 }) {
   const fixture = await createFixture(t);
   const runner = path.join(fixture, "run");
+  const calls = path.join(fixture, "calls");
+  const output = path.join(fixture, "github-output");
   await fs.writeFile(
     runner,
-    `#!/bin/sh\nprintf '%s' "$FAKE_STDOUT"\nprintf '%s' "$FAKE_STDERR" >&2\nexit "$FAKE_STATUS"\n`,
+    "#!/bin/sh\n" +
+      'printf "%s\\n" "$TAILOR_PLATFORM_WORKSPACE_ID $*" >> "$FAKE_CALLS"\n' +
+      'printf "%s" "$FAKE_STDOUT"\nprintf "%s" "$FAKE_STDERR" >&2\nexit "$FAKE_STATUS"\n',
     { mode: 0o755 },
   );
   const result = await runStep(dryRunStep, {
     PATH: process.env.PATH,
+    GITHUB_ACTION_PATH: path.join(repositoryRoot, "plan"),
+    TAILOR_PLATFORM_WORKSPACE_ID: "ws",
     TAILOR_RUN: runner,
-    GITHUB_OUTPUT: path.join(fixture, "github-output"),
+    GITHUB_OUTPUT: output,
+    FAKE_CALLS: calls,
     FAKE_STDOUT: stdout,
     FAKE_STDERR: stderr,
     FAKE_STATUS: String(status),
   });
-  return result.stdout;
+  const raw = await fs.readFile(output, "utf8");
+  const [, exitCode] = raw.match(/^exit-code=(.+)$/m);
+  const [, , body] = raw.match(/^output<<(.+)\n([\s\S]*?)\n\1$/m);
+  const [, , warning] = raw.match(/^warning<<(.+)\n([\s\S]*?)\n\1$/m);
+  return { log: result.stdout, text: body, warning, exitCode, callsPath: calls, runner };
 }
 
 const header = (token) =>
@@ -95,22 +106,36 @@ test("passes the token to the step through an environment variable rather than i
   assert.doesNotMatch(mergeStep.run, /\$\{\{/);
 });
 
-test("prints the dry-run output, including the CLI's error annotation, to the job log when the dry-run fails", async (t) => {
-  const log = await runDryRunStep(t, {
-    stderr: [
-      'Error [WORKSPACE_NOT_FOUND]: Workspace "ws" was not found.',
-      '::error title=WORKSPACE_NOT_FOUND::Workspace "ws" was not found.',
-      "",
-    ].join("\n"),
-    status: 1,
-  });
+const cliError = JSON.stringify({ error: {
+  code: "WORKSPACE_NOT_FOUND",
+  message: 'Workspace "ws" was not found.',
+  details: "Check the workspace-id input.",
+  suggestion: "Run tailor workspace list.",
+} }) + "\n";
+
+test("turns the CLI's JSON error into readable text and an error annotation in the job log when the dry-run fails", async (t) => {
+  const { log, exitCode, warning } = await runDryRunStep(t, { stderr: cliError, status: 1 });
   assert.match(log, /^Error \[WORKSPACE_NOT_FOUND\]: Workspace "ws" was not found\.$/m);
-  assert.match(log, /^::error title=WORKSPACE_NOT_FOUND::/m);
+  assert.match(log, /^ {2}Details: Check the workspace-id input\.$/m);
+  assert.match(log, /^ {2}Suggestion: Run tailor workspace list\.$/m);
+  assert.match(log, /^::error title=WORKSPACE_NOT_FOUND::Error \[WORKSPACE_NOT_FOUND\]: Workspace "ws" was not found\.%0A {2}Details: /m);
+  assert.doesNotMatch(log, /"error":/);
+  assert.equal(exitCode, "1");
+  assert.equal(warning, "");
 });
 
-test("prints the plan to the job log when the dry-run succeeds", async (t) => {
-  const log = await runDryRunStep(t, { stdout: "+ TailorDB type: User\n" });
-  assert.match(log, /^\+ TailorDB type: User$/m);
+test("shows the CLI's JSON error as readable text, without the annotation, in the PR comment and step summary", async (t) => {
+  const { comment, summary } = await runPresentation(t, { stderr: cliError, status: 1 });
+  for (const text of [comment, summary]) {
+    assert.match(text, /Error \[WORKSPACE_NOT_FOUND\]: Workspace "ws" was not found\./);
+    assert.doesNotMatch(text, /"error":|::error/);
+  }
+});
+
+test("keeps stderr lines that are not the CLI's JSON error as they are", async (t) => {
+  const { log } = await runDryRunStep(t, { stderr: `warn: slow\n${cliError}{"not":"an error"}\n`, status: 1 });
+  assert.match(log, /^warn: slow$/m);
+  assert.match(log, /^\{"not":"an error"\}$/m);
 });
 
 test("tells how to provision the workspace when workspace-id is empty, since deploy refuses an empty one", async (t) => {
@@ -130,181 +155,140 @@ const failStep = action.runs.steps.find((step) => step.name === "Fail on plan er
 
 const gone = { action: "delete", name: "Gone", labels: ["table", "gqlPermission"], namespace: "main" };
 const web = { action: "replace", name: "web", labels: ["oauth2Client"], namespace: "repro-auth" };
-const planJson = (changes) => `${JSON.stringify({ summary: {}, changes, warnings: [], conflicts: [], notes: [] })}\n`;
-const planText = (...summaries) =>
-  ["TailorDB:", "  main:", "    - Gone (table, gqlPermission)", ...summaries].join("\n");
-const summaryLine = (deletes, rest = "") => `Plan: 0 to create, 0 to update, ${deletes} to delete${rest}`;
+const planJson = (changes = [], extras = {}) => JSON.stringify({
+  summary: Object.fromEntries(["create", "update", "delete", "replace"].map((action) =>
+    [action, changes.filter((entry) => entry.action === action).length],
+  )),
+  changes, warnings: [], conflicts: [], ...extras,
+}) + "\n";
 
-async function runCommentStep(t, { text, exitCode = "0", stdout = "", status = 0 }) {
+async function runPresentation(t, inputs) {
+  const result = await runDryRunStep(t, inputs);
   const fixture = await createFixture(t);
-  const runner = path.join(fixture, "run");
-  const calls = path.join(fixture, "calls");
   const output = path.join(fixture, "github-output");
-  await fs.writeFile(
-    runner,
-    `#!/bin/sh\necho "$TAILOR_PLATFORM_WORKSPACE_ID $*" >> "${calls}"\nprintf '%s' "$FAKE_STDOUT"\nexit "$FAKE_STATUS"\n`,
-    { mode: 0o755 },
-  );
-  await runStep(commentStep, {
+  const summary = path.join(fixture, "summary");
+  const env = {
     PATH: process.env.PATH,
-    LANG: "C.UTF-8",
     GITHUB_ACTION_PATH: path.join(repositoryRoot, "plan"),
     GITHUB_OUTPUT: output,
-    TAILOR_RUN: `sh ${runner}`,
-    TAILOR_PLATFORM_WORKSPACE_ID: "ws",
+    GITHUB_STEP_SUMMARY: summary,
+    TAILOR_RUN: result.runner,
     WORKSPACE_ID: "ws",
     LABEL: "stg",
-    WARNING: "from the caller's environment",
-    DRY_RUN_OUTPUT: text,
-    DRY_RUN_EXIT_CODE: exitCode,
-    FAKE_STDOUT: stdout,
-    FAKE_STATUS: String(status),
-  });
-  const [, , body] = (await fs.readFile(output, "utf8")).match(/^body<<(.+)\n([\s\S]*)\n\1\n$/m);
-  const recorded = await fs.readFile(calls, "utf8").catch(() => "");
-  return { body, calls: recorded.split("\n").filter(Boolean) };
-}
-
-const heading = (status) => `<!-- tailor-plan: stg -->\n### ${status} Tailor Platform Plan (stg)\n\n`;
-const details = (text, exitCode = "0") =>
-  `<details>\n<summary>Plan output (exit code: ${exitCode})</summary>\n\n\`\`\`\n${text}\n\`\`\`\n\n</details>`;
-const withWarning = (lines, text) =>
-  `${heading("✅")}${["[!WARNING]", ...lines].map((line) => `> ${line}`.trimEnd()).join("\n")}\n\n${details(text)}`;
-
-test("warns above the folded details which resources a plan deletes", async (t) => {
-  const text = planText(summaryLine(1));
-  const { body, calls } = await runCommentStep(t, { text, stdout: planJson([gone, { ...gone, action: "update" }]) });
-  assert.equal(body, withWarning(["**Deletes 1 resource**", "- `main/Gone` (table, gqlPermission)"], text));
+    PLAN_WARNING: result.warning,
+    DRY_RUN_OUTPUT: result.text,
+    DRY_RUN_EXIT_CODE: result.exitCode,
+    FAKE_CALLS: result.callsPath,
+    FAKE_STDOUT: planJson(),
+    FAKE_STATUS: "0",
+  };
+  await runStep(commentStep, env);
+  await runStep(action.runs.steps.find((step) => step.name === "Write step summary"), env);
+  const [, , comment] = (await fs.readFile(output, "utf8")).match(/^body<<(.+)\n([\s\S]*)\n\1\n$/m);
+  const calls = (await fs.readFile(result.callsPath, "utf8")).trim().split("\n");
   assert.deepEqual(calls, ["ws tailor deploy --dry-run --yes --json"]);
-});
-
-test("warns which resources a plan replaces", async (t) => {
-  const text = planText(summaryLine(0, ", 1 to replace"));
-  const { body } = await runCommentStep(t, { text, stdout: planJson([web]) });
-  assert.equal(body, withWarning(["**Replaces 1 resource**", "- `repro-auth/web` (oauth2Client)"], text));
-});
-
-test("lists deletions and replacements separately, with the counts the plan has", async (t) => {
-  const text = planText(summaryLine(2, ", 1 to replace"));
-  const plain = { action: "delete", name: "helper" };
-  const { body } = await runCommentStep(t, { text, stdout: planJson([web, gone, { ...plain, labels: [] }]) });
-  assert.equal(
-    body,
-    withWarning(
-      [
-        "**Deletes 2 resources**",
-        "- `main/Gone` (table, gqlPermission)",
-        "- `helper`",
-        "",
-        "**Replaces 1 resource**",
-        "- `repro-auth/web` (oauth2Client)",
-      ],
-      text,
-    ),
-  );
-});
-
-for (const [name, text] of [
-  ["without deletions or replacements", planText(summaryLine(0))],
-  [
-    "whose updates are forced by the SDK version and whose labels are refreshed",
-    planText("Plan: 0 to create, 12 to update (11 forced by SDK version), 0 to delete, 2 to refresh labels"),
-  ],
-  ["of several configs without deletions or replacements", planText(summaryLine(0), summaryLine(0))],
-]) {
-  test(`adds no warning and runs no second dry-run for a plan ${name}`, async (t) => {
-    const { body, calls } = await runCommentStep(t, { text, stdout: planJson([gone]) });
-    assert.equal(body, `${heading("✅")}${details(text)}`);
-    assert.deepEqual(calls, []);
-  });
+  return { ...result, comment, summary: await fs.readFile(summary, "utf8") };
 }
 
-for (const [name, summaries] of [
-  ["only the first of several configs deletes", [summaryLine(1), summaryLine(0)]],
-  ["only the last of several configs deletes", [summaryLine(0), summaryLine(1)]],
-  ["the number of deletions ends in 0", [summaryLine(10)]],
-  ["the summary line has another form", ["Plan: nothing to see"]],
-]) {
-  test(`lists the resources when ${name}`, async (t) => {
-    const { body } = await runCommentStep(t, { text: planText(...summaries), stdout: planJson([gone]) });
-    assert.match(body, /^> - `main\/Gone` /m);
-  });
-}
-
-test("adds no warning when the summary line has another form and the plan deletes and replaces nothing", async (t) => {
-  const text = planText("Plan: nothing to see");
-  const { body } = await runCommentStep(t, { text, stdout: planJson([{ ...gone, action: "create" }]) });
-  assert.equal(body, `${heading("✅")}${details(text)}`);
+test("uses the same JSON for the warning, details, step summary, and job log", async (t) => {
+  const stdout = `yarn run v1.22.22\n{"changes":[]}\n${planJson([gone, web, { ...gone, labels: ["workflow"] }])}Done.\n`;
+  const { comment, log, summary, text } = await runPresentation(t, { stdout, stderr: "CLI stderr diagnostic\n" });
+  const [warning, details] = comment.split("<details>");
+  assert.match(warning, /\*\*Deletes 2 resources\*\*/);
+  assert.match(warning, /\*\*Replaces 1 resource\*\*/);
+  assert.match(warning, /Gone.*workflow/);
+  assert.match(details, /- main\/Gone \(table, gqlPermission\)/);
+  assert.match(details, /- main\/Gone \(workflow\)/);
+  assert.match(details, /± repro-auth\/web \(oauth2Client\)/);
+  assert.match(details, /Plan: 0 to create, 0 to update, 2 to delete, 1 to replace/);
+  assert.match(details, /CLI stderr diagnostic/);
+  assert.ok(summary.includes(text));
+  assert.ok(log.includes(text));
+  assert.doesNotMatch(details, /"summary":/);
 });
 
-test("reads the plan between lines that are not the plan", async (t) => {
-  const stdout = `yarn run v1.22.22\n[]\n{"foo":1}\n{"changes":1}\n${planJson([])}${planJson([gone])}Done in 1.23s.\n`;
-  const { body } = await runCommentStep(t, { text: planText(summaryLine(1)), stdout });
-  assert.match(body, /^> - `main\/Gone` /m);
+test("supports old JSON plans without optional fields and shows no destructive warning for zero changes", async (t) => {
+  const { comment } = await runPresentation(t, { stdout: planJson() });
+  assert.doesNotMatch(comment, /\[!WARNING\]/);
+  assert.match(comment, /Plan: 0 to create, 0 to update, 0 to delete/);
 });
 
-for (const [name, result] of [
-  ["fails", { stdout: planJson([gone]), status: 1 }],
-  ["prints no plan", { stdout: "not a plan\n" }],
-  ["lists no deletion or replacement", { stdout: planJson([]) }],
-]) {
-  test(`warns with the counts of the text plan when the JSON dry-run ${name}`, async (t) => {
-    const text = planText(summaryLine(1), summaryLine(2, ", 1 to replace"));
-    const { body } = await runCommentStep(t, { text, ...result });
-    assert.equal(
-      body,
-      withWarning(
-        [
-          "**Deletes 3 resources**",
-          "",
-          "**Replaces 1 resource**",
-          "",
-          "Could not list their names. See the plan output.",
-        ],
-        text,
-      ),
-    );
-  });
-}
-
-test("says it could not tell when neither the text nor the JSON dry-run gives the plan", async (t) => {
-  const text = planText("Plan: nothing to see");
-  const { body } = await runCommentStep(t, { text, status: 1 });
-  assert.equal(
-    body,
-    withWarning(["Could not determine whether this plan deletes or replaces resources. See the plan output."], text),
-  );
+test("warns about deletions of an old JSON plan that has no summary", async (t) => {
+  const stdout = JSON.stringify({ changes: [gone] }) + "\n";
+  const { comment } = await runPresentation(t, { stdout });
+  assert.match(comment, /Deletes 1 resource/);
+  assert.match(comment, /`main\/Gone`/);
+  assert.match(comment, /Plan: 0 to create, 0 to update, 1 to delete/);
 });
 
-test("lists at most 50 resources per action and counts the rest", async (t) => {
-  const changes = Array.from({ length: 52 }, (_, index) => ({ ...gone, name: `T${index}` }));
-  const { body } = await runCommentStep(t, { text: planText(summaryLine(52)), stdout: planJson(changes) });
-  assert.match(body, /^> \*\*Deletes 52 resources\*\*$/m);
-  assert.equal(body.match(/^> - `/gm).length, 50);
-  assert.match(body, /^> - …and 2 more in the plan output$/m);
+test("renders newer JSON fields when present", async (t) => {
+  const { comment } = await runPresentation(t, { stdout: planJson([{ ...gone, action: "update", forcedBySdkVersion: true }], {
+    summary: { create: 0, update: 1, delete: 0, replace: 0, forcedBySdkVersion: 1, labelRefreshes: 2 },
+    warnings: [{ type: "skippedSecret", name: "private-key" }],
+    conflicts: [{ resourceType: "application", name: "billing", currentOwner: "another-app" }],
+    takeovers: [{ resourceType: "workflow", name: "ship", action: "delete", currentOwner: "legacy" }],
+    notes: [{ name: "example.test", message: "No change" }],
+    pendingDeployedHooks: [{ pluginId: "after", application: "billing" }],
+  }) });
+  for (const line of ["private-key", "billing — owned by another-app", "delete workflow ship legacy",
+    "example.test — No change", "billing / after", "1 forced by SDK version", "2 to refresh labels"]) {
+    assert.ok(comment.includes(line), line);
+  }
 });
 
-test("keeps a long plan output and its warning within GitHub's comment limit", async (t) => {
-  const text = `${"x".repeat(70000)}\n${summaryLine(60, ", 60 to replace")}`;
+test("shows unreadable successful output without inventing a zero-change plan or rerunning", async (t) => {
+  const { comment, exitCode } = await runPresentation(t, { stdout: "No JSON record\n" });
+  assert.match(comment, /\[!WARNING\]/);
+  assert.match(comment, /Could not read the JSON plan/);
+  assert.doesNotMatch(comment, /0 to delete/);
+  assert.equal(exitCode, "0");
+});
+
+test("preserves the failed dry-run code, stdout, and stderr without a destructive warning", async (t) => {
+  const { comment, exitCode } = await runPresentation(t, { stdout: "before failure\n", stderr: "CLI error\n", status: 3 });
+  assert.match(comment, /❌.*Tailor Platform Plan/);
+  assert.match(comment, /exit code: 3/);
+  assert.match(comment, /before failure\nCLI error/);
+  assert.doesNotMatch(comment, /\[!WARNING\]/);
+  assert.equal(exitCode, "3");
+});
+
+test("uses the JSON summary counts without guessing names when the list is incomplete", async (t) => {
+  const summary = { create: 0, update: 0, delete: 3, replace: 0 };
+  const { comment } = await runPresentation(t, { stdout: planJson([gone], { summary }) });
+  const [warning] = comment.split("<details>");
+  assert.match(warning, /Deletes 3 resources/);
+  assert.doesNotMatch(warning, /main\/Gone/);
+  assert.match(comment, /3 to delete/);
+});
+
+test("caps names in the warning and truncates the PR details without truncating the step summary", async (t) => {
   const changes = Array.from({ length: 60 }, (_, index) => [
-    { ...gone, name: `${"t".repeat(60)}${index}` },
-    { ...web, name: `${"w".repeat(60)}${index}` },
+    { ...gone, name: `${"t".repeat(65)}${index}` },
+    { ...web, name: `${"w".repeat(65)}${index}` },
   ]).flat();
-  const { body } = await runCommentStep(t, { text, stdout: planJson(changes) });
-  assert.ok(body.length < 65536, `${body.length} characters`);
-  assert.match(body, /^> \*\*Deletes 60 resources\*\*$/m);
-  assert.match(body, /output truncated/);
-});
-
-test("adds no warning to a failed plan", async (t) => {
-  const { body, calls } = await runCommentStep(t, { text: planText(summaryLine(1)), exitCode: "1", stdout: planJson([gone]) });
-  assert.equal(body, `${heading("❌")}${details(planText(summaryLine(1)), "1")}`);
-  assert.deepEqual(calls, []);
+  const { comment, summary } = await runPresentation(t, { stdout: `${"x".repeat(70000)}\n${planJson(changes)}` });
+  assert.ok(comment.length < 65536, `${comment.length} characters`);
+  assert.match(comment, /\*\*Deletes 60 resources\*\*/);
+  assert.match(comment, /…and 10 more in the plan output/);
+  assert.equal(comment.match(/^> - `/gm).length, 100);
+  assert.match(comment, /output truncated/);
+  assert.doesNotMatch(summary, /output truncated/);
 });
 
 test("runs the JSON dry-run against the planned workspace from the project directory", () => {
-  assert.equal(commentStep["working-directory"], "${{ inputs.working-directory }}");
-  assert.equal(commentStep.env.TAILOR_PLATFORM_WORKSPACE_ID, "${{ inputs.workspace-id }}");
+  assert.equal(dryRunStep["working-directory"], "${{ inputs.working-directory }}");
+  assert.equal(dryRunStep.env.TAILOR_PLATFORM_WORKSPACE_ID, "${{ inputs.workspace-id }}");
+});
+
+test("builds the comment without a project directory or workspace, since it no longer runs tailor", () => {
+  assert.equal(commentStep["working-directory"], undefined);
+  assert.equal(commentStep.env.TAILOR_PLATFORM_WORKSPACE_ID, undefined);
+});
+
+test("takes the warning from the dry-run output without checking the exit code a second time", () => {
+  assert.match(commentStep.run, /^WARNING="\$PLAN_WARNING"$/m);
+  assert.doesNotMatch(commentStep.run, /WARNING=""/);
 });
 
 test("fails the job for a failed plan only", async () => {

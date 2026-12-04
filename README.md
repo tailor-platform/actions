@@ -127,7 +127,7 @@ The [`tailor setup`](https://github.com/tailor-platform/sdk) command generates a
 
 ### [`plan`](plan/action.yaml)
 
-Show planned changes by running dry-run against the target workspace. Merges the base branch and runs `tailor deploy --dry-run`, then comments the result on the PR. The dry-run output is also printed to the job log. When the dry-run succeeds, a PR comment is posted and the plan's summary line does not rule out deletions and replacements, the action also runs `tailor deploy --dry-run --json` to read their names.
+Show planned changes against the target workspace. The action merges the base branch and runs `tailor deploy --dry-run --yes --json` once. It renders the job log, step summary, PR comment, and destructive-change warning from that result. CLI diagnostics and the original dry-run exit status are preserved. The folded output uses the JSON report, so it does not reproduce text-only detail lines such as application HTTP adapter sub-diffs.
 
 The action targets the workspace by `workspace-id` only. When `workspace-id` is empty (workspace not yet provisioned), the action skips the dry-run and reports that the workspace is not provisioned yet — the job succeeds. This covers pull requests opened before the workspace is created and its ID is set.
 
@@ -195,7 +195,7 @@ When `github-token` is provided and the event is a pull request, the action post
 - ✅ **Success**: Shows the planned changes
 - ❌ **Failure**: Shows the error output
 
-When the plan deletes or replaces resources, the comment shows a warning above the folded output. It lists the deletions and the replacements separately, with their counts and up to 50 resource names each. When the names cannot be read, it shows the counts alone, and when the plan's summary line cannot be read either, it says that it could not tell. The warning does not change the job's result.
+When the plan deletes or replaces resources, the comment shows a warning above the folded output. It lists the deletions and the replacements separately, with their counts and up to 50 resource names each. When the plan lists fewer names than its counts, it shows the counts alone, and when the JSON plan cannot be read at all, it says "Could not read the JSON plan". The folded output is a flat list of the plan's resources, without the SDK's per-type headings or text-only sub-diffs. The warning does not change the job's result.
 
 When `workspace-id` is not set, no PR comment is posted — the step summary records the "not yet provisioned" state instead.
 
