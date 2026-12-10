@@ -1416,11 +1416,11 @@ function buildSummary(beforeAudit, afterAudit) {
  * Nested selectors, shorthand/alias targets, removal overrides, unbounded
  * security ranges and explicitly retained entries are outside this pass.
  */
-function workspaceRangeCandidates(text) {
+function workspaceRangeCandidates(text, selectedKeys) {
   const lines = text.split("\n");
   const block = findOverridesBlock(lines);
-  if (!block) return [];
-  const candidates = [];
+  if (!block) return { keys: [], text };
+  const candidates = new Map();
   const seen = new Set();
   let comments = [];
   let indentation;
@@ -1437,7 +1437,7 @@ function workspaceRangeCandidates(text) {
     const parsed = parseOverrideLine(line);
     const indent = line.match(/^ +/)?.[0].length;
     // Do not attempt line edits on a block with unfamiliar YAML syntax.
-    if (!parsed || !indent || (indentation && indent !== indentation) || seen.has(parsed.key)) return [];
+    if (!parsed || !indent || (indentation && indent !== indentation) || seen.has(parsed.key)) return { keys: [], text };
     indentation = indent;
     seen.add(parsed.key);
     const { name, range, nested } = parseOverrideSelector(parsed.key);
@@ -1445,60 +1445,77 @@ function workspaceRangeCandidates(text) {
         !nested && /^(?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+$/i.test(name) &&
         /^>=\d+\.\d+\.\d+ <=?\d+\.\d+\.\d+$/.test(range ?? "") &&
         /^\d+\.\d+\.\d+$/.test(parsed.value.replace(/^(['"])(.*)\1$/, "$2"))) {
-      const result = [...lines];
-      result.splice(i, 1);
-      if (seen.size === 1 && !lines.slice(i + 1, block.endIdx).some((item) =>
-        item.trim() && !item.trimStart().startsWith("#"))) {
-        result[block.headerIdx] = result[block.headerIdx].replace(/:(\s*)(#.*)?$/, ": {}$1$2");
-      }
-      candidates.push({ key: parsed.key, text: result.join("\n") });
+      candidates.set(parsed.key, i);
     }
     comments = [];
   }
-  return candidates;
+  const keys = [...candidates.keys()];
+  const removed = new Set(keys.filter((key) => selectedKeys?.has(key)).map((key) => candidates.get(key)));
+  if (removed.size === seen.size && removed.size) {
+    lines[block.headerIdx] = lines[block.headerIdx].replace(/:(\s*)(#.*)?$/, ": {}$1$2");
+  }
+  return { keys, text: lines.filter((_, index) => !removed.has(index)).join("\n") };
 }
 
+const MAX_RANGE_OVERRIDE_TRIALS = 8;
+
 /**
- * Trial each removal separately. This proves neutrality for the current
- * locked graph, not for every future resolution; callers should review
- * the generated PR. Compare every tracked lockfile, not just selected
- * versions, and restore all files on any unrelated change or failure.
+ * Try the whole set first; split a rejected group to salvage safe subsets.
+ * Each accepted group must preserve the current complete locked graph.
+ * On failure restore the state immediately before the trial, including any
+ * earlier accepted groups, without discarding an independent audit fix.
  */
-function pruneResolutionNeutralOverrides({ workspacePath, trackedLockfilePaths, snapshot, restore, regenerate }) {
+function pruneResolutionNeutralOverrides({ workspacePath, trackedLockfilePaths, snapshot, restore, regenerate, log = console.log }) {
   const starting = snapshot();
   if (starting.workspace === null) return [];
-  const keys = workspaceRangeCandidates(starting.workspace).slice(0, 8).map(({ key }) => key);
+  const { keys } = workspaceRangeCandidates(starting.workspace);
+  if (!keys.length) return [];
+  const lockfiles = new Set(trackedLockfilePaths);
+  const readGraphs = () => trackedLockfilePaths.map((path) => {
+    const graph = readLockfileOutsideOverrides(path);
+    if (graph === null) return null;
+    const raw = readFileSync(path, "utf8");
+    const document = skipEnvDocument(raw);
+    return [raw.slice(0, raw.length - document.length), graph];
+  });
+  const baselineGraphs = readGraphs();
+  if (baselineGraphs.some((graph) => graph === null)) {
+    log("Range override cleanup skipped: could not read every locked dependency graph.");
+    return [];
+  }
+  const expectedGraphs = JSON.stringify(baselineGraphs);
   const removed = [];
-  for (const key of keys) {
+  const pending = [keys];
+  let trials = 0;
+  while (pending.length && trials < MAX_RANGE_OVERRIDE_TRIALS) {
+    const group = pending.shift();
     const before = snapshot();
-    const candidate = workspaceRangeCandidates(before.workspace).find((item) => item.key === key);
-    if (!candidate) continue;
-    const readGraphs = () => trackedLockfilePaths.map((path) => {
-      const graph = readLockfileOutsideOverrides(path);
-      if (graph === null) return null;
-      const raw = readFileSync(path, "utf8");
-      const document = skipEnvDocument(raw);
-      return [raw.slice(0, raw.length - document.length), graph];
-    });
-    const beforeGraphs = readGraphs();
-    if (beforeGraphs.some((graph) => graph === null)) break;
+    const candidate = workspaceRangeCandidates(before.workspace, new Set(group));
+    if (candidate.text === before.workspace) continue;
+    trials++;
     let accepted = false;
     try {
       writeFileSync(workspacePath, candidate.text);
       regenerate();
       const after = snapshot();
-      const lockfiles = new Set(trackedLockfilePaths);
       accepted = after.workspace === candidate.text &&
         Object.entries(before.files).every(([path, content]) =>
           path === workspacePath || lockfiles.has(path) || after.files[path] === content) &&
-        JSON.stringify(readGraphs()) === JSON.stringify(beforeGraphs);
+        JSON.stringify(readGraphs()) === expectedGraphs;
     } catch {
-      // Failed cleanup must not discard the already-verified audit fix.
+      // A failed trial is not evidence that removal is safe.
     } finally {
       if (!accepted) restore(before);
     }
-    if (accepted) removed.push(key);
+    if (accepted) {
+      removed.push(...group);
+    } else if (group.length > 1) {
+      const mid = Math.floor(group.length / 2);
+      pending.push(group.slice(0, mid), group.slice(mid));
+    }
   }
+  const unresolved = pending.reduce((total, group) => total + group.length, 0);
+  log(`Range override cleanup: ${keys.length} candidates, ${trials} pnpm trials, ${removed.length} removed, ${unresolved} left unverified at the trial limit.`);
   return removed;
 }
 
@@ -1613,18 +1630,16 @@ function main() {
     restore(fallback);
   }
 
-  const removedRangeOverrides = process.env.PRUNE_RESOLUTION_NEUTRAL_OVERRIDES === "true"
-    ? pruneResolutionNeutralOverrides({
-        workspacePath,
-        // Some shared-lockfile workspace members have no local lockfile.
-        trackedLockfilePaths: trackedLockfilePaths.filter(existsSync),
-        snapshot,
-        restore,
-        regenerate: () => execFileSync("pnpm", ["install", "--lockfile-only", "--no-frozen-lockfile", "--ignore-scripts"], {
-          cwd, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000, maxBuffer: 1024 * 1024 * 64,
-        }),
-      })
-    : [];
+  const removedRangeOverrides = pruneResolutionNeutralOverrides({
+    workspacePath,
+    // Some shared-lockfile workspace members have no local lockfile.
+    trackedLockfilePaths: trackedLockfilePaths.filter(existsSync),
+    snapshot,
+    restore,
+    regenerate: () => execFileSync("pnpm", ["install", "--lockfile-only", "--no-frozen-lockfile", "--ignore-scripts"], {
+      cwd, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000, maxBuffer: 1024 * 1024 * 64,
+    }),
+  });
   const after = snapshot();
   const changed = trackedPaths.some((path) => after.files[path] !== original.files[path]);
   let afterAudit;

@@ -17,11 +17,14 @@ test("only simple range candidates are trialed, and opt-outs and controls stay",
     "  wrapper>nested@>=1.0.0 <2.0.0: 2.0.1",
     "",
   ].join("\n");
-  const candidates = workspaceRangeCandidates(baseline);
-  assert.deepEqual(candidates.map(({ key }) => key), ["@scope/stale@>=5.0.5 <5.0.8"]);
-  assert.equal(candidates[0].text, baseline.replace('  "@scope/stale@>=5.0.5 <5.0.8": "5.1.2"\n', ""));
-  assert.equal(workspaceRangeCandidates("overrides:\n  foo@>=1.0.0 <1.0.3: 1.0.4\n")[0].text, "overrides: {}\n");
-  assert.deepEqual(workspaceRangeCandidates("overrides:\n  foo@>=1.0.0 <1.0.3: 1.0.4\n  ? something\n"), []);
+  const stale = "@scope/stale@>=5.0.5 <5.0.8";
+  assert.deepEqual(workspaceRangeCandidates(baseline).keys, [stale]);
+  assert.equal(workspaceRangeCandidates(baseline, new Set([stale])).text,
+    baseline.replace('  "@scope/stale@>=5.0.5 <5.0.8": "5.1.2"\n', ""));
+  const foo = "foo@>=1.0.0 <1.0.3";
+  assert.equal(workspaceRangeCandidates("overrides:\n  " + foo + ": 1.0.4\n", new Set([foo])).text,
+    "overrides: {}\n");
+  assert.deepEqual(workspaceRangeCandidates("overrides:\n  " + foo + ": 1.0.4\n  ? something\n").keys, []);
 });
 
 test("checks every lockfile and rolls back a dependency change or failed regeneration without losing a prior removal", (t) => {
@@ -44,9 +47,12 @@ test("checks every lockfile and rolls back a dependency change or failed regener
   const restore = ({ files }) => {
     for (const [path, text] of Object.entries(files)) writeFileSync(path,text);
   };
+  let trials = 0;
   const removed = pruneResolutionNeutralOverrides({
     workspacePath, trackedLockfilePaths: [primary,secondary], snapshot, restore,
+    log: () => {},
     regenerate: () => {
+      trials++;
       const current = snapshot().workspace;
       writeFileSync(primary,v9.replace("  stale@>=1.0.0 <1.0.3: 1.0.4\n",""));
       writeFileSync(secondary,v13.replace('"' + keys[0] + '": "1.0.4"',""));
@@ -58,7 +64,67 @@ test("checks every lockfile and rolls back a dependency change or failed regener
     },
   });
   assert.deepEqual(removed,[keys[0]]);
+  assert.equal(trials, 5);
   assert.equal(snapshot().workspace,baselineWorkspace.replace("  " + keys[0] + ": 1.0.4\n",""));
   assert.equal(snapshot().files[manifest],"{}");
   assert.match(snapshot().files[secondary],/original/);
+});
+
+
+function runBatchFixture(t, { count, active = new Set() }) {
+  const root = mkdtempSync(join(tmpdir(), "neutral-override-batch-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspacePath = join(root, "pnpm-workspace.yaml");
+  const lockfile = join(root, "pnpm-lock.yaml");
+  const keys = Array.from({ length: count }, (_, i) => `pkg${i}@>=1.0.0 <1.0.3`);
+  const lines = keys.map((key) => `  ${key}: 1.0.4\n`);
+  writeFileSync(workspacePath, "overrides:\n" + lines.join(""));
+  const graph = "packages:\n  lock@1.0.0:\n    resolution: {integrity: original}\n";
+  writeFileSync(lockfile, "lockfileVersion: '9.0'\n" + graph);
+  let trials = 0;
+  const logs = [];
+  const removed = pruneResolutionNeutralOverrides({
+    workspacePath, trackedLockfilePaths: [lockfile],
+    snapshot: () => {
+      const workspace = readFileSync(workspacePath, "utf8");
+      return { workspace, files: { [workspacePath]: workspace, [lockfile]: readFileSync(lockfile, "utf8") } };
+    },
+    restore: ({ files }) => {
+      for (const [path, text] of Object.entries(files)) writeFileSync(path, text);
+    },
+    regenerate: () => {
+      trials++;
+      const current = readFileSync(workspacePath, "utf8");
+      const diverges = [...active].some((i) => !current.includes(lines[i]));
+      writeFileSync(lockfile, "lockfileVersion: '9.0'\n" + (diverges ? graph.replace("original", "changed") : graph));
+    },
+    log: (message) => logs.push(message),
+  });
+  assert.equal(readFileSync(lockfile, "utf8"), "lockfileVersion: '9.0'\n" + graph);
+  return { keys, trials, removed, logs, workspace: readFileSync(workspacePath, "utf8") };
+}
+
+test("tries all nine candidates in one pnpm run when the whole set is neutral", (t) => {
+  const { keys, trials, removed, workspace } = runBatchFixture(t, { count: 9 });
+  assert.deepEqual(removed, keys);
+  assert.equal(trials, 1);
+  assert.equal(workspace, "overrides: {}\n");
+});
+
+test("a rejected batch is split and candidates after the eighth entry can be removed", (t) => {
+  const { keys, trials, removed, workspace } = runBatchFixture(t, { count: 9, active: new Set([0]) });
+  assert.deepEqual([...removed].sort(), keys.slice(1).sort());
+  assert.equal(trials, 7);
+  assert.ok(workspace.includes(keys[0]));
+  assert.ok(keys.slice(1).every((key) => !workspace.includes(key)));
+});
+
+test("stops at the trial budget and reports unresolved candidates without publishing unsafe changes", (t) => {
+  const { keys, trials, removed, workspace, logs } = runBatchFixture(t, {
+    count: 9, active: new Set([0, 1, 2, 3, 4, 5, 6, 7]),
+  });
+  assert.deepEqual(removed, []);
+  assert.equal(trials, 8);
+  assert.ok(keys.every((key) => workspace.includes(key)));
+  assert.match(logs.join("\n"), /[1-9] left unverified/);
 });

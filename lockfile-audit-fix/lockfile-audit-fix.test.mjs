@@ -2237,6 +2237,43 @@ describe("main() end-to-end via a fake pnpm binary", () => {
     return parseGithubOutput(readFileSync(outputFile, "utf8"));
   };
 
+  for (const auditPasses of [true, false]) {
+    test(`default batch override cleanup runs before frozen verification and ${auditPasses ? "publishes" : "rolls back on audit failure"}`, () => {
+      const keys = ["one", "two"].map((name) => name + "@>=1.0.0 <1.0.3");
+      const lockPath = join(repoDir, "pnpm-lock.yaml");
+      const workspacePath = join(repoDir, "pnpm-workspace.yaml");
+      const workspace = "overrides:\n" + keys.map((key) => `  ${key}: 1.0.4\n`).join("");
+      const lockGraph = "packages:\n  one@1.0.4:\n    resolution: {integrity: one}\n  two@1.0.4:\n    resolution: {integrity: two}\n";
+      const lockHeader = "lockfileVersion: '9.0'\n";
+      const before = lockHeader + workspace + lockGraph;
+      const after = lockHeader + lockGraph;
+      writeFileSync(join(repoDir, "package.json"), "{}\n");
+      writeFileSync(lockPath, before);
+      writeFileSync(workspacePath, workspace);
+      for (const name of ["install", "audit"]) writeFileSync(join(stateDir, `${name}-count`), "0");
+      const env = {
+        FAKE_PNPM_EXTRA_LOCKFILE_PATH: lockPath,
+        FAKE_PNPM_INSTALL_3_EXTRA_LOCKFILE: after,
+        FAKE_PNPM_AUDIT_EXIT_2: auditPasses ? "0" : "1",
+      };
+      if (auditPasses) {
+        const outputs = runMain(env);
+        assert.equal(outputs.changed, "true");
+        assert.equal(outputs["runtime-deps-changed"], "false");
+        for (const key of keys) assert.ok(outputs.summary.includes(key));
+      } else {
+        assert.throws(() => runMain(env));
+        assert.equal(readFileSync(outputFile, "utf8"), "");
+      }
+      const args = (n) => JSON.parse(readFileSync(join(stateDir, `install-${n}-args`), "utf8"));
+      assert.deepEqual(args(3), ["install", "--lockfile-only", "--no-frozen-lockfile", "--ignore-scripts"]);
+      assert.deepEqual(args(4), ["install", "--frozen-lockfile", "--ignore-scripts"]);
+      assert.equal(readFileSync(join(stateDir, "audit-2-install-count"), "utf8"), "4");
+      assert.equal(readFileSync(lockPath, "utf8"), auditPasses ? after : before);
+      assert.equal(readFileSync(workspacePath, "utf8"), auditPasses ? "overrides: {}\n" : workspace);
+    });
+  }
+
   for (const [name, auditOutput, auditStatus] of [
     ["remaining vulnerability", '{"advisories":{"1":{"severity":"high"}}}', "1"],
     ["registry failure", '{"error":{"code":"REGISTRY_UNAVAILABLE"}}', "1"],
