@@ -30,7 +30,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
           cache: pnpm
           cache-dependency-path: tests/check-licenses/pass/pnpm-lock.yaml
 
@@ -59,7 +59,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
           cache: pnpm
           cache-dependency-path: tests/check-licenses/fail/pnpm-lock.yaml
 
@@ -99,7 +99,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
           cache: pnpm
           cache-dependency-path: tests/check-licenses/fail/pnpm-lock.yaml
 
@@ -129,7 +129,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
           cache: pnpm
           cache-dependency-path: tests/check-licenses/pass/pnpm-lock.yaml
 
@@ -170,7 +170,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
           cache: pnpm
           cache-dependency-path: tests/check-licenses/pass/pnpm-lock.yaml
 
@@ -228,7 +228,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
           cache: pnpm
           cache-dependency-path: tests/check-licenses/chain/pnpm-lock.yaml
 
@@ -338,7 +338,7 @@ jobs:
 
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26.14.0
+          node-version: 26.15.0
           cache: pnpm
           cache-dependency-path: tests/check-licenses/chain-multi-path/pnpm-lock.yaml
 
