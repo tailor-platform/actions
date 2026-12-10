@@ -19,6 +19,13 @@ inputs:
       --audit-level`. One of low, moderate, high, critical.
     required: false
     default: moderate
+  prune-resolution-neutral-overrides:
+    description: >-
+      Try removing simple bounded pnpm-workspace.yaml overrides, keeping
+      only removals that leave every locked dependency graph unchanged.
+      Intended for review in the generated audit-fix pull request.
+    required: false
+    default: "false"
   working-directory:
     description: Working directory containing pnpm-lock.yaml (for monorepo setups)
     required: false
@@ -61,4 +68,5 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         AUDIT_LEVEL: ${{ inputs.audit-level }}
+        PRUNE_RESOLUTION_NEUTRAL_OVERRIDES: ${{ inputs.prune-resolution-neutral-overrides }}
       run: node "${{ github.action_path }}/lockfile-audit-fix.mjs"
