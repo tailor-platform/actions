@@ -2254,6 +2254,7 @@ describe("main() end-to-end via a fake pnpm binary", () => {
       const env = {
         FAKE_PNPM_EXTRA_LOCKFILE_PATH: lockPath,
         FAKE_PNPM_INSTALL_3_EXTRA_LOCKFILE: after,
+        FAKE_PNPM_INSTALL_4_EXTRA_LOCKFILE: after,
         FAKE_PNPM_AUDIT_EXIT_2: auditPasses ? "0" : "1",
       };
       if (auditPasses) {
@@ -2267,14 +2268,14 @@ describe("main() end-to-end via a fake pnpm binary", () => {
       }
       const args = (n) => JSON.parse(readFileSync(join(stateDir, `install-${n}-args`), "utf8"));
       assert.deepEqual(args(3), ["install", "--lockfile-only", "--no-frozen-lockfile", "--ignore-scripts"]);
-      assert.deepEqual(args(4), ["install", "--frozen-lockfile", "--ignore-scripts"]);
-      assert.equal(readFileSync(join(stateDir, "audit-2-install-count"), "utf8"), "4");
+      assert.deepEqual(args(5), ["install", "--frozen-lockfile", "--ignore-scripts"]);
+      assert.equal(readFileSync(join(stateDir, "audit-2-install-count"), "utf8"), "5");
       assert.equal(readFileSync(lockPath, "utf8"), auditPasses ? after : before);
       assert.equal(readFileSync(workspacePath, "utf8"), auditPasses ? "overrides: {}\n" : workspace);
     });
   }
 
-  test("the GitHub workflow run number feeds the capped individual override trial", () => {
+  test("the GitHub workflow run number picks which override candidates are tried first", () => {
     const names = Array.from({ length: 9 }, (_, i) => `pkg${i}`);
     const lockPath = join(repoDir, "pnpm-lock.yaml");
     const workspacePath = join(repoDir, "pnpm-workspace.yaml");
@@ -2290,9 +2291,9 @@ describe("main() end-to-end via a fake pnpm binary", () => {
     const outputs = runMain({
       GITHUB_RUN_NUMBER: "3",
       FAKE_PNPM_EXTRA_LOCKFILE_PATH: lockPath,
-      // Install 3 is the whole batch; 4–6 individually try keys seven through nine.
-      // Only the ninth is neutral. Installs 7–10 are unsuccessful splits.
-      ...Object.fromEntries([3, 4, 5, 7, 8, 9, 10].map((n) => [`FAKE_PNPM_INSTALL_${n}_EXTRA_LOCKFILE`, changed])),
+      // Run 3 starts at the 17th slot of nine, i.e. pkg7: installs 3–10 try pkg7, pkg8, pkg0 … pkg5 one by one.
+      // Only pkg8 (install 4) is neutral.
+      ...Object.fromEntries([3, 5, 6, 7, 8, 9, 10].map((n) => [`FAKE_PNPM_INSTALL_${n}_EXTRA_LOCKFILE`, changed])),
     });
     assert.equal(outputs.changed, "true");
     assert.equal(outputs["runtime-deps-changed"], "false");

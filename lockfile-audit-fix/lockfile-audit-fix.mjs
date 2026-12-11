@@ -1412,9 +1412,10 @@ function buildSummary(beforeAudit, afterAudit) {
 }
 
 /**
- * Only try ordinary two-sided registry ranges with an exact replacement.
- * Nested selectors, shorthand/alias targets, removal overrides, unbounded
- * security ranges and explicitly retained entries are outside this pass.
+ * Only try the range forms `pnpm audit --fix` writes (`<X`, `<=X`, `>=X`,
+ * `>=X <Y`, `>=X <=Y`) with an exact, `^` or `~` replacement version.
+ * Nested selectors, alias targets, removal overrides, other range syntax and
+ * entries marked `# keep-override:` are outside this pass.
  */
 function workspaceRangeCandidates(text, selectedKeys) {
   const lines = text.split("\n");
@@ -1443,35 +1444,58 @@ function workspaceRangeCandidates(text, selectedKeys) {
     const { name, range, nested } = parseOverrideSelector(parsed.key);
     if (!comments.some((comment) => KEEP_OVERRIDE_COMMENT.test(comment.trim())) &&
         !nested && /^(?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+$/i.test(name) &&
-        /^>=\d+\.\d+\.\d+ <=?\d+\.\d+\.\d+$/.test(range ?? "") &&
-        /^\d+\.\d+\.\d+$/.test(parsed.value.replace(/^(['"])(.*)\1$/, "$2"))) {
-      candidates.set(parsed.key, i);
+        /^(?:(?:>=|<=|<)\d+\.\d+\.\d+|>=\d+\.\d+\.\d+ <=?\d+\.\d+\.\d+)$/.test(range ?? "") &&
+        /^[\^~]?\d+\.\d+\.\d+$/.test(parsed.value.replace(/^(['"])(.*)\1$/, "$2"))) {
+      candidates.set(parsed.key, { index: i, start: i - comments.length });
     }
     comments = [];
   }
   const keys = [...candidates.keys()];
-  const removed = new Set(keys.filter((key) => selectedKeys?.has(key)).map((key) => candidates.get(key)));
-  if (removed.size === seen.size && removed.size) {
+  const selected = keys.filter((key) => selectedKeys?.has(key)).map((key) => candidates.get(key));
+  const removed = new Set(selected.flatMap(({ index, start }) =>
+    Array.from({ length: index - start + 1 }, (_, i) => start + i)));
+  if (selected.length === seen.size && selected.length) {
     lines[block.headerIdx] = lines[block.headerIdx].replace(/:(\s*)(#.*)?$/, ": {}$1$2");
   }
   return { keys, text: lines.filter((_, index) => !removed.has(index)).join("\n") };
 }
 
-const MAX_RANGE_OVERRIDE_TRIALS = 8;
-const ROTATING_INDIVIDUAL_TRIALS = 3;
+const DEFAULT_OVERRIDE_TRIAL_LIMIT = 8;
 
 /**
- * Try the whole set first; split a rejected group to salvage safe subsets.
- * Each accepted group must preserve the current complete locked graph.
+ * Reads the `override-trial-limit` input. 0 disables the cleanup. A bad value
+ * falls back to the default with a warning rather than failing the audit fix.
+ */
+function parseOverrideTrialLimit(value, warn = (message) => console.log(`::warning::${message}`)) {
+  if (value === undefined || value === "") return DEFAULT_OVERRIDE_TRIAL_LIMIT;
+  if (/^\d+$/.test(value)) return Number(value);
+  warn(`override-trial-limit must be a non-negative integer, got "${value}"; using ${DEFAULT_OVERRIDE_TRIAL_LIMIT}.`);
+  return DEFAULT_OVERRIDE_TRIAL_LIMIT;
+}
+
+/**
+ * Try candidates one at a time, `maxTrials` per run. A removal
+ * is accepted only if every removed entry is neutral, so with the usual one or
+ * two neutral entries among many, a batch is rejected almost every time and
+ * would burn a 30 s trial for nothing. The window start rotates with the
+ * workflow run number, so consecutive runs reach every candidate, and a rerun
+ * of the same run number tries and removes the same entries.
+ * Each accepted removal must preserve the current complete locked graph.
  * On failure restore the state immediately before the trial, including any
- * earlier accepted groups, without discarding an independent audit fix.
+ * earlier accepted removals, without discarding an independent audit fix.
  */
 function pruneResolutionNeutralOverrides({
-  workspacePath, trackedLockfilePaths, snapshot, restore, regenerate, workflowRunNumber, log = console.log,
+  workspacePath, trackedLockfilePaths, snapshot, restore, regenerate, workflowRunNumber, originalWorkspace, maxTrials = DEFAULT_OVERRIDE_TRIAL_LIMIT, log = console.log,
 }) {
+  if (maxTrials <= 0) return [];
   const starting = snapshot();
   if (starting.workspace === null) return [];
-  const { keys } = workspaceRangeCandidates(starting.workspace);
+  // An override written during this run (by `pnpm audit --fix`) is neutral
+  // for the lock it was just applied to, so trialing it would drop the pin
+  // in the same PR that adds it. Only entries that were already in the file
+  // are candidates.
+  const inherited = originalWorkspace === undefined ? null : new Set(workspaceRangeCandidates(originalWorkspace).keys);
+  const keys = workspaceRangeCandidates(starting.workspace).keys.filter((key) => !inherited || inherited.has(key));
   if (!keys.length) return [];
   const lockfiles = new Set(trackedLockfilePaths);
   const readGraphs = () => trackedLockfilePaths.map((path) => {
@@ -1487,13 +1511,16 @@ function pruneResolutionNeutralOverrides({
     return [];
   }
   const expectedGraphs = JSON.stringify(baselineGraphs);
+  const ordered = [...keys].sort();
+  const run = Number(workflowRunNumber);
+  const first = Number.isSafeInteger(run) && run > 0 ? ((run - 1) * maxTrials) % ordered.length : 0;
+  const window = Array.from({ length: Math.min(ordered.length, maxTrials) }, (_, i) =>
+    ordered[(first + i) % ordered.length]);
   const removed = [];
-  const pending = [keys];
   let trials = 0;
-  while (pending.length && trials < MAX_RANGE_OVERRIDE_TRIALS) {
-    const group = pending.shift();
+  for (const key of window) {
     const before = snapshot();
-    const candidate = workspaceRangeCandidates(before.workspace, new Set(group));
+    const candidate = workspaceRangeCandidates(before.workspace, new Set([key]));
     if (candidate.text === before.workspace) continue;
     trials++;
     let accepted = false;
@@ -1501,42 +1528,25 @@ function pruneResolutionNeutralOverrides({
       writeFileSync(workspacePath, candidate.text);
       regenerate();
       const after = snapshot();
-      accepted = after.workspace === candidate.text &&
-        Object.entries(before.files).every(([path, content]) =>
-          path === workspacePath || lockfiles.has(path) || after.files[path] === content) &&
-        JSON.stringify(readGraphs()) === expectedGraphs;
-    } catch {
+      if (after.workspace !== candidate.text) {
+        log(`Range override cleanup: kept ${key}; pnpm rewrote pnpm-workspace.yaml.`);
+      } else if (!Object.entries(before.files).every(([path, content]) =>
+          path === workspacePath || lockfiles.has(path) || after.files[path] === content)) {
+        log(`Range override cleanup: kept ${key}; the trial changed an unrelated file.`);
+      } else if (JSON.stringify(readGraphs()) !== expectedGraphs) {
+        log(`Range override cleanup: kept ${key}; removing it changes the locked dependency graph.`);
+      } else {
+        accepted = true;
+      }
+    } catch (e) {
       // A failed trial is not evidence that removal is safe.
+      log(`Range override cleanup: kept ${key}; the pnpm trial failed: ${e.shortMessage ?? e.message}`);
     } finally {
       if (!accepted) restore(before);
     }
-    if (accepted) {
-      removed.push(...group);
-    } else if (group.length > 1) {
-      let rest = group;
-      // With at most seven trials for four entries (a full binary tree), every
-      // candidate in a small group can already be reached. For larger sets,
-      // reserve a window of individual trials before splitting. Consecutive
-      // windows cover a stable key set even if a run publishes nothing.
-      // Reruns intentionally use the same window.
-      const run = Number(workflowRunNumber);
-      if (trials === 1 && group.length * 2 - 1 > MAX_RANGE_OVERRIDE_TRIALS &&
-          Number.isSafeInteger(run) && run > 0) {
-        const ordered = [...group].sort();
-        const start = ((run - 1) % ordered.length * ROTATING_INDIVIDUAL_TRIALS) % ordered.length;
-        const probes = Array.from({ length: ROTATING_INDIVIDUAL_TRIALS }, (_, i) =>
-          ordered[(start + i) % ordered.length]);
-        pending.push(...probes.map((key) => [key]));
-        const probing = new Set(probes);
-        rest = group.filter((key) => !probing.has(key));
-        log(`Range override cleanup: prioritizing ${probes.length} individual candidates starting at slot ${start + 1}/${group.length}.`);
-      }
-      const mid = Math.floor(rest.length / 2);
-      pending.push(rest.slice(0, mid), rest.slice(mid));
-    }
+    if (accepted) removed.push(key);
   }
-  const unresolved = pending.reduce((total, group) => total + group.length, 0);
-  log(`Range override cleanup: ${keys.length} candidates, ${trials} pnpm trials, ${removed.length} removed, ${unresolved} left unverified at the trial limit.`);
+  log(`Range override cleanup: ${keys.length} candidates, ${trials} pnpm trials, ${removed.length} removed, ${keys.length - window.length} left unverified this run.`);
   return removed;
 }
 
@@ -1658,6 +1668,8 @@ function main() {
     snapshot,
     restore,
     workflowRunNumber: process.env.GITHUB_RUN_NUMBER,
+    originalWorkspace: original.workspace ?? "",
+    maxTrials: parseOverrideTrialLimit(process.env.OVERRIDE_TRIAL_LIMIT),
     regenerate: () => execFileSync("pnpm", ["install", "--lockfile-only", "--no-frozen-lockfile", "--ignore-scripts"], {
       cwd, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000, maxBuffer: 1024 * 1024 * 64,
     }),
@@ -1764,6 +1776,7 @@ export {
   readAllLockfilesOutsideOverrides,
   pruneOrphanedOverrideEntries,
   workspaceRangeCandidates,
+  parseOverrideTrialLimit,
   pruneResolutionNeutralOverrides,
   pruneOrphanedWorkspaceOverrides,
   pruneOrphanedPackageJsonOverrides,
