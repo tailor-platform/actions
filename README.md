@@ -586,7 +586,6 @@ jobs:
 |------|----------|---------|-------------|
 | `audit-level` | No | `moderate` | Minimum severity to report, passed through to `pnpm audit --audit-level`. One of `low`, `moderate`, `high`, `critical`. |
 | `base-sha` | No | | Commit to diff the lockfile against, overriding the default auto-detection (the pull request's base commit, or the pushed ref's previous tip). Mainly for `workflow_dispatch` runs, where neither of those is available from the event payload. |
-| `override-trial-limit` | No | `8` | Maximum pnpm trials per run when trial-removing range overrides from `pnpm-workspace.yaml` (up to 30 seconds each). Raise it to reach all candidates in fewer runs; `0` disables the cleanup. |
 | `working-directory` | No | `.` | Working directory containing `pnpm-lock.yaml` (for monorepo setups) |
 
 ---
@@ -633,6 +632,7 @@ jobs:
 | Name | Required | Default | Description |
 |------|----------|---------|-------------|
 | `audit-level` | No | `moderate` | Minimum severity to report, passed through to `pnpm audit --audit-level`. One of `low`, `moderate`, `high`, `critical`. |
+| `override-trial-limit` | No | `8` | Maximum pnpm trials per run when trial-removing range overrides from `pnpm-workspace.yaml` (up to 30 seconds each). Raise it to reach all candidates in fewer runs; `0` disables the cleanup. |
 | `working-directory` | No | `.` | Working directory containing `pnpm-lock.yaml` (for monorepo setups) |
 
 #### Outputs
