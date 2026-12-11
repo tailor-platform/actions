@@ -111,7 +111,6 @@ function formatAdvisoryLines(beforeAuditJson, fixedIds) {
  * "advisory list unavailable".
  * @param {string} auditLevel
  * @param {string} cwd
- * @returns {unknown} parsed `pnpm audit --json` output, or null on any failure
  */
 function runAuditSafe(auditLevel, cwd) {
   try {
@@ -120,7 +119,7 @@ function runAuditSafe(auditLevel, cwd) {
       encoding: "utf8",
       maxBuffer: 1024 * 1024 * 64,
     });
-    return JSON.parse(output);
+    return { report: JSON.parse(output), hasBlockingAdvisories: false };
   } catch (e) {
     // ENOENT means pnpm itself isn't on PATH — a workflow misconfiguration
     // (the caller forgot to set up pnpm), not a transient audit failure.
@@ -131,12 +130,13 @@ function runAuditSafe(auditLevel, cwd) {
     // report is still on stdout in that case.
     if (e.stdout) {
       try {
-        return JSON.parse(e.stdout.toString());
+        const report = JSON.parse(e.stdout.toString());
+        return { report, hasBlockingAdvisories: e.status === 1 && !report?.error && advisoryList(report).length > 0 };
       } catch {
-        return null;
+        return { report: null, hasBlockingAdvisories: false };
       }
     }
-    return null;
+    return { report: null, hasBlockingAdvisories: false };
   }
 }
 
@@ -1443,12 +1443,13 @@ function workspaceRangeCandidates(text, selectedKeys) {
     indentation = indent;
     seen.add(parsed.key);
     const { name, range, nested } = parseOverrideSelector(parsed.key);
+    const replacement = parsed.value.replace(/^(['"])(.*)\1$/, "$2");
     if (!comments.some((comment) => KEEP_OVERRIDE_COMMENT.test(comment.trim())) &&
         !nested && /^(?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+$/i.test(name) &&
         /^(?:(?:>=|<=|<)\d+\.\d+\.\d+|>=\d+\.\d+\.\d+ <=?\d+\.\d+\.\d+)$/.test(range ?? "") &&
-        /^[\^~]?\d+\.\d+\.\d+$/.test(parsed.value.replace(/^(['"])(.*)\1$/, "$2"))) {
+        /^[\^~]?\d+\.\d+\.\d+$/.test(replacement)) {
       candidates.set(parsed.key, { index: i, start: i - comments.length });
-      values.set(parsed.key, parsed.value.replace(/^(['"])(.*)\1$/, "$2"));
+      values.set(parsed.key, replacement);
     }
     comments = [];
   }
@@ -1630,7 +1631,7 @@ function main() {
   readFileSync(lockfilePath);
   for (const path of trackedManifestPaths) readFileSync(path);
   const original = snapshot();
-  const beforeAudit = runAuditSafe(auditLevel, cwd);
+  const { report: beforeAudit, hasBlockingAdvisories } = runAuditSafe(auditLevel, cwd);
 
   runFix("update", cwd);
   let fallback = original;
@@ -1665,6 +1666,12 @@ function main() {
     restore(fallback);
   }
 
+  let maxTrials = parseOverrideTrialLimit(process.env.OVERRIDE_TRIAL_LIMIT);
+  if (maxTrials > 0 && hasBlockingAdvisories &&
+      Object.entries(snapshot().files).every(([path, content]) => content === original.files[path])) {
+    console.log(`Range override cleanup skipped: the audit reported advisories at ${auditLevel} and the fix left the workspace unchanged.`);
+    maxTrials = 0;
+  }
   const removedRangeOverrides = pruneResolutionNeutralOverrides({
     workspacePath,
     // Some shared-lockfile workspace members have no local lockfile.
@@ -1673,7 +1680,7 @@ function main() {
     restore,
     workflowRunNumber: process.env.GITHUB_RUN_NUMBER,
     originalWorkspace: original.workspace ?? "",
-    maxTrials: parseOverrideTrialLimit(process.env.OVERRIDE_TRIAL_LIMIT),
+    maxTrials,
     regenerate: () => execFileSync("pnpm", ["install", "--lockfile-only", "--no-frozen-lockfile", "--ignore-scripts"], {
       cwd, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000, maxBuffer: 1024 * 1024 * 64,
     }),

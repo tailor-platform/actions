@@ -2275,6 +2275,33 @@ describe("main() end-to-end via a fake pnpm binary", () => {
     });
   }
 
+  test("an unresolved advisory leaves cleanup-only work unpublished without failing", () => {
+    const lockPath = join(repoDir, "pnpm-lock.yaml");
+    const workspacePath = join(repoDir, "pnpm-workspace.yaml");
+    const workspace = "overrides:\n  one@<1.0.3: 1.0.4\n";
+    const lockHeader = "lockfileVersion: '9.0'\n";
+    const lockGraph = "packages:\n  one@1.0.4:\n    resolution: {integrity: one}\n";
+    const lock = lockHeader + workspace + lockGraph;
+    const advisory = '{"advisories":{"1":{"severity":"high","patched_versions":"<0.0.0"}}}';
+    writeFileSync(join(repoDir, "package.json"), "{}\n");
+    writeFileSync(lockPath, lock);
+    writeFileSync(workspacePath, workspace);
+    for (const name of ["install", "audit"]) writeFileSync(join(stateDir, `${name}-count`), "0");
+
+    const outputs = runMain({
+      FAKE_PNPM_EXTRA_LOCKFILE_PATH: lockPath,
+      FAKE_PNPM_INSTALL_3_EXTRA_LOCKFILE: lockHeader + lockGraph,
+      FAKE_PNPM_AUDIT_JSON_DEFAULT: advisory,
+      FAKE_PNPM_AUDIT_EXIT_1: "1",
+      FAKE_PNPM_AUDIT_EXIT_2: "1",
+    });
+
+    assert.equal(outputs.changed, "false");
+    assert.equal(outputs["changed-files"], "");
+    assert.equal(readFileSync(lockPath, "utf8"), lock);
+    assert.equal(readFileSync(workspacePath, "utf8"), workspace);
+  });
+
   test("the GitHub workflow run number picks which override candidates are tried first", () => {
     const names = Array.from({ length: 9 }, (_, i) => `pkg${i}`);
     const lockPath = join(repoDir, "pnpm-lock.yaml");
