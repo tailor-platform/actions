@@ -71,7 +71,7 @@ test("checks every lockfile and rolls back a dependency change or failed regener
 });
 
 
-function runBatchFixture(t, { count, active = new Set() }) {
+function runBatchFixture(t, { count, active = new Set(), workflowRunNumber }) {
   const root = mkdtempSync(join(tmpdir(), "neutral-override-batch-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const workspacePath = join(root, "pnpm-workspace.yaml");
@@ -84,7 +84,7 @@ function runBatchFixture(t, { count, active = new Set() }) {
   let trials = 0;
   const logs = [];
   const removed = pruneResolutionNeutralOverrides({
-    workspacePath, trackedLockfilePaths: [lockfile],
+    workspacePath, trackedLockfilePaths: [lockfile], workflowRunNumber,
     snapshot: () => {
       const workspace = readFileSync(workspacePath, "utf8");
       return { workspace, files: { [workspacePath]: workspace, [lockfile]: readFileSync(lockfile, "utf8") } };
@@ -127,4 +127,34 @@ test("stops at the trial budget and reports unresolved candidates without publis
   assert.equal(trials, 8);
   assert.ok(keys.every((key) => workspace.includes(key)));
   assert.match(logs.join("\n"), /[1-9] left unverified/);
+});
+
+test("consecutive workflow runs individually reach every candidate even when no batch can be removed", (t) => {
+  const count = 9;
+  const active = new Set(Array.from({ length: count }, (_, i) => i));
+  const slots = [];
+  for (let run = 4; run < 4 + count; run++) {
+    const result = runBatchFixture(t, { count, active, workflowRunNumber: String(run) });
+    assert.deepEqual(result.removed, []);
+    assert.equal(result.trials, 8);
+    slots.push(Number(result.logs.join("\n").match(/individual candidate (\d+)\//)?.[1]));
+  }
+  assert.deepEqual([...slots].sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+});
+
+test("the rotating individual trial removes a ninth neutral candidate previously skipped at the cap", (t) => {
+  const active = new Set([0, 1, 2, 3, 4, 5, 6, 7]);
+  const early = runBatchFixture(t, { count: 9, active, workflowRunNumber: "8" });
+  const later = runBatchFixture(t, { count: 9, active, workflowRunNumber: "9" });
+  assert.deepEqual(early.removed, []);
+  assert.deepEqual(later.removed, later.keys.slice(8));
+  assert.ok(later.keys.slice(0, 8).every((key) => later.workspace.includes(key)));
+  assert.equal(later.trials, 8);
+});
+
+test("small groups reach every candidate within the budget without reserving a rotating trial", (t) => {
+  const result = runBatchFixture(t, { count: 4, active: new Set([0, 1, 2]), workflowRunNumber: "42" });
+  assert.deepEqual(result.removed, result.keys.slice(3));
+  assert.equal(result.trials, 7);
+  assert.doesNotMatch(result.logs.join("\n"), /prioritizing individual/);
 });

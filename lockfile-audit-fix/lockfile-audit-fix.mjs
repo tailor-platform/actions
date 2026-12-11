@@ -1465,7 +1465,9 @@ const MAX_RANGE_OVERRIDE_TRIALS = 8;
  * On failure restore the state immediately before the trial, including any
  * earlier accepted groups, without discarding an independent audit fix.
  */
-function pruneResolutionNeutralOverrides({ workspacePath, trackedLockfilePaths, snapshot, restore, regenerate, log = console.log }) {
+function pruneResolutionNeutralOverrides({
+  workspacePath, trackedLockfilePaths, snapshot, restore, regenerate, workflowRunNumber, log = console.log,
+}) {
   const starting = snapshot();
   if (starting.workspace === null) return [];
   const { keys } = workspaceRangeCandidates(starting.workspace);
@@ -1510,8 +1512,23 @@ function pruneResolutionNeutralOverrides({ workspacePath, trackedLockfilePaths, 
     if (accepted) {
       removed.push(...group);
     } else if (group.length > 1) {
-      const mid = Math.floor(group.length / 2);
-      pending.push(group.slice(0, mid), group.slice(mid));
+      let rest = group;
+      // With at most seven trials for four entries (a full binary tree), every
+      // candidate in a small group can already be reached. For larger sets,
+      // reserve the second trial for one individual candidate before splitting.
+      // Consecutive workflow runs cycle through a stable key set, even if a
+      // run finds nothing to publish. Reruns intentionally use the same slot.
+      const run = Number(workflowRunNumber);
+      if (trials === 1 && group.length * 2 - 1 > MAX_RANGE_OVERRIDE_TRIALS &&
+          Number.isSafeInteger(run) && run > 0) {
+        const index = (run - 1) % group.length;
+        const probe = [...group].sort()[index];
+        pending.push([probe]);
+        rest = group.filter((key) => key !== probe);
+        log(`Range override cleanup: prioritizing individual candidate ${index + 1}/${group.length} for this workflow run.`);
+      }
+      const mid = Math.floor(rest.length / 2);
+      pending.push(rest.slice(0, mid), rest.slice(mid));
     }
   }
   const unresolved = pending.reduce((total, group) => total + group.length, 0);
@@ -1636,6 +1653,7 @@ function main() {
     trackedLockfilePaths: trackedLockfilePaths.filter(existsSync),
     snapshot,
     restore,
+    workflowRunNumber: process.env.GITHUB_RUN_NUMBER,
     regenerate: () => execFileSync("pnpm", ["install", "--lockfile-only", "--no-frozen-lockfile", "--ignore-scripts"], {
       cwd, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000, maxBuffer: 1024 * 1024 * 64,
     }),

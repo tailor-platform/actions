@@ -2274,6 +2274,35 @@ describe("main() end-to-end via a fake pnpm binary", () => {
     });
   }
 
+  test("the GitHub workflow run number feeds the capped individual override trial", () => {
+    const names = Array.from({ length: 9 }, (_, i) => `pkg${i}`);
+    const lockPath = join(repoDir, "pnpm-lock.yaml");
+    const workspacePath = join(repoDir, "pnpm-workspace.yaml");
+    const keys = names.map((name) => name + "@>=1.0.0 <1.0.3");
+    const workspace = "overrides:\n" + keys.map((key) => `  ${key}: 1.0.4\n`).join("");
+    const before = "lockfileVersion: '9.0'\npackages:\n" +
+      names.map((name) => `  ${name}@1.0.4:\n    resolution: {integrity: ${name}}\n`).join("");
+    const changed = before.replace("integrity: pkg0", "integrity: different");
+    writeFileSync(join(repoDir, "package.json"), "{}\n");
+    writeFileSync(lockPath, before);
+    writeFileSync(workspacePath, workspace);
+    for (const name of ["install", "audit"]) writeFileSync(join(stateDir, `${name}-count`), "0");
+    const outputs = runMain({
+      GITHUB_RUN_NUMBER: "9",
+      FAKE_PNPM_EXTRA_LOCKFILE_PATH: lockPath,
+      // Install 3 is the whole batch, 4 is the ninth key alone, and
+      // installs 5–10 are unsuccessful fallback groups. Install 11 freezes.
+      ...Object.fromEntries([3, 5, 6, 7, 8, 9, 10].map((n) => [`FAKE_PNPM_INSTALL_${n}_EXTRA_LOCKFILE`, changed])),
+    });
+    assert.equal(outputs.changed, "true");
+    assert.equal(outputs["runtime-deps-changed"], "false");
+    assert.ok(outputs.summary.includes(keys[8]));
+    assert.ok(keys.slice(0, 8).every((key) => !outputs.summary.includes(key)));
+    assert.equal(readFileSync(workspacePath, "utf8"), workspace.replace(`  ${keys[8]}: 1.0.4\n`, ""));
+    assert.equal(readFileSync(lockPath, "utf8"), before);
+    assert.equal(readFileSync(join(stateDir, "audit-2-install-count"), "utf8"), "11");
+  });
+
   for (const [name, auditOutput, auditStatus] of [
     ["remaining vulnerability", '{"advisories":{"1":{"severity":"high"}}}', "1"],
     ["registry failure", '{"error":{"code":"REGISTRY_UNAVAILABLE"}}', "1"],
