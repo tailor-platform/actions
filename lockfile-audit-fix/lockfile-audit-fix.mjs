@@ -1420,8 +1420,9 @@ function buildSummary(beforeAudit, afterAudit) {
 function workspaceRangeCandidates(text, selectedKeys) {
   const lines = text.split("\n");
   const block = findOverridesBlock(lines);
-  if (!block) return { keys: [], text };
+  if (!block) return { keys: [], values: new Map(), text };
   const candidates = new Map();
+  const values = new Map();
   const seen = new Set();
   let comments = [];
   let indentation;
@@ -1438,7 +1439,7 @@ function workspaceRangeCandidates(text, selectedKeys) {
     const parsed = parseOverrideLine(line);
     const indent = line.match(/^ +/)?.[0].length;
     // Do not attempt line edits on a block with unfamiliar YAML syntax.
-    if (!parsed || !indent || (indentation && indent !== indentation) || seen.has(parsed.key)) return { keys: [], text };
+    if (!parsed || !indent || (indentation && indent !== indentation) || seen.has(parsed.key)) return { keys: [], values: new Map(), text };
     indentation = indent;
     seen.add(parsed.key);
     const { name, range, nested } = parseOverrideSelector(parsed.key);
@@ -1447,6 +1448,7 @@ function workspaceRangeCandidates(text, selectedKeys) {
         /^(?:(?:>=|<=|<)\d+\.\d+\.\d+|>=\d+\.\d+\.\d+ <=?\d+\.\d+\.\d+)$/.test(range ?? "") &&
         /^[\^~]?\d+\.\d+\.\d+$/.test(parsed.value.replace(/^(['"])(.*)\1$/, "$2"))) {
       candidates.set(parsed.key, { index: i, start: i - comments.length });
+      values.set(parsed.key, parsed.value.replace(/^(['"])(.*)\1$/, "$2"));
     }
     comments = [];
   }
@@ -1457,7 +1459,7 @@ function workspaceRangeCandidates(text, selectedKeys) {
   if (selected.length === seen.size && selected.length) {
     lines[block.headerIdx] = lines[block.headerIdx].replace(/:(\s*)(#.*)?$/, ": {}$1$2");
   }
-  return { keys, text: lines.filter((_, index) => !removed.has(index)).join("\n") };
+  return { keys, values, text: lines.filter((_, index) => !removed.has(index)).join("\n") };
 }
 
 const DEFAULT_OVERRIDE_TRIAL_LIMIT = 8;
@@ -1492,10 +1494,12 @@ function pruneResolutionNeutralOverrides({
   if (starting.workspace === null) return [];
   // An override written during this run (by `pnpm audit --fix`) is neutral
   // for the lock it was just applied to, so trialing it would drop the pin
-  // in the same PR that adds it. Only entries that were already in the file
-  // are candidates.
-  const inherited = originalWorkspace === undefined ? null : new Set(workspaceRangeCandidates(originalWorkspace).keys);
-  const keys = workspaceRangeCandidates(starting.workspace).keys.filter((key) => !inherited || inherited.has(key));
+  // in the same PR that adds it. The same holds when the fix only raised the
+  // replacement of an existing selector. Only entries that were already in
+  // the file with the same replacement are candidates.
+  const inherited = originalWorkspace === undefined ? null : workspaceRangeCandidates(originalWorkspace).values;
+  const current = workspaceRangeCandidates(starting.workspace);
+  const keys = current.keys.filter((key) => !inherited || inherited.get(key) === current.values.get(key));
   if (!keys.length) return [];
   const lockfiles = new Set(trackedLockfilePaths);
   const readGraphs = () => trackedLockfilePaths.map((path) => {

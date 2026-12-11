@@ -272,3 +272,26 @@ test("parseOverrideTrialLimit accepts a non-negative integer and falls back to e
   assert.equal(warnings.length, 3);
   assert.match(warnings[0], /override-trial-limit/);
 });
+
+test("an existing selector whose replacement was changed during this run is not trialed", (t) => {
+  const root = mkdtempSync(join(tmpdir(), "neutral-override-bumped-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const workspacePath = join(root, "pnpm-workspace.yaml");
+  const lockfile = join(root, "pnpm-lock.yaml");
+  writeFileSync(workspacePath, "overrides:\n  foo@<1.0.3: 1.0.4\n  bar@<2.0.0: '^2.0.1'\n  baz@<3.0.0: 3.0.1\n");
+  writeFileSync(lockfile, "lockfileVersion: '9.0'\npackages:\n  lock@1.0.0:\n    resolution: {integrity: o}\n");
+  const snapshot = () => {
+    const workspace = readFileSync(workspacePath, "utf8");
+    return { workspace, files: { [workspacePath]: workspace, [lockfile]: readFileSync(lockfile, "utf8") } };
+  };
+  const removed = pruneResolutionNeutralOverrides({
+    workspacePath, trackedLockfilePaths: [lockfile], snapshot,
+    // foo's target was raised from 1.0.3, bar's quoting differs but not its version.
+    originalWorkspace: "overrides:\n  foo@<1.0.3: 1.0.3\n  bar@<2.0.0: ^2.0.1\n  baz@<3.0.0: 3.0.1\n",
+    restore: ({ files }) => { for (const [p, c] of Object.entries(files)) writeFileSync(p, c); },
+    regenerate: () => {},
+    log: () => {},
+  });
+  assert.deepEqual(removed, ["bar@<2.0.0", "baz@<3.0.0"]);
+  assert.equal(readFileSync(workspacePath, "utf8"), "overrides:\n  foo@<1.0.3: 1.0.4\n");
+});
