@@ -2288,11 +2288,11 @@ describe("main() end-to-end via a fake pnpm binary", () => {
     writeFileSync(workspacePath, workspace);
     for (const name of ["install", "audit"]) writeFileSync(join(stateDir, `${name}-count`), "0");
     const outputs = runMain({
-      GITHUB_RUN_NUMBER: "9",
+      GITHUB_RUN_NUMBER: "3",
       FAKE_PNPM_EXTRA_LOCKFILE_PATH: lockPath,
-      // Install 3 is the whole batch, 4 is the ninth key alone, and
-      // installs 5–10 are unsuccessful fallback groups. Install 11 freezes.
-      ...Object.fromEntries([3, 5, 6, 7, 8, 9, 10].map((n) => [`FAKE_PNPM_INSTALL_${n}_EXTRA_LOCKFILE`, changed])),
+      // Install 3 is the whole batch; 4–6 individually try keys seven through nine.
+      // Only the ninth is neutral. Installs 7–10 are unsuccessful splits.
+      ...Object.fromEntries([3, 4, 5, 7, 8, 9, 10].map((n) => [`FAKE_PNPM_INSTALL_${n}_EXTRA_LOCKFILE`, changed])),
     });
     assert.equal(outputs.changed, "true");
     assert.equal(outputs["runtime-deps-changed"], "false");

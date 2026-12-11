@@ -1458,6 +1458,7 @@ function workspaceRangeCandidates(text, selectedKeys) {
 }
 
 const MAX_RANGE_OVERRIDE_TRIALS = 8;
+const ROTATING_INDIVIDUAL_TRIALS = 3;
 
 /**
  * Try the whole set first; split a rejected group to salvage safe subsets.
@@ -1515,17 +1516,20 @@ function pruneResolutionNeutralOverrides({
       let rest = group;
       // With at most seven trials for four entries (a full binary tree), every
       // candidate in a small group can already be reached. For larger sets,
-      // reserve the second trial for one individual candidate before splitting.
-      // Consecutive workflow runs cycle through a stable key set, even if a
-      // run finds nothing to publish. Reruns intentionally use the same slot.
+      // reserve a window of individual trials before splitting. Consecutive
+      // windows cover a stable key set even if a run publishes nothing.
+      // Reruns intentionally use the same window.
       const run = Number(workflowRunNumber);
       if (trials === 1 && group.length * 2 - 1 > MAX_RANGE_OVERRIDE_TRIALS &&
           Number.isSafeInteger(run) && run > 0) {
-        const index = (run - 1) % group.length;
-        const probe = [...group].sort()[index];
-        pending.push([probe]);
-        rest = group.filter((key) => key !== probe);
-        log(`Range override cleanup: prioritizing individual candidate ${index + 1}/${group.length} for this workflow run.`);
+        const ordered = [...group].sort();
+        const start = ((run - 1) % ordered.length * ROTATING_INDIVIDUAL_TRIALS) % ordered.length;
+        const probes = Array.from({ length: ROTATING_INDIVIDUAL_TRIALS }, (_, i) =>
+          ordered[(start + i) % ordered.length]);
+        pending.push(...probes.map((key) => [key]));
+        const probing = new Set(probes);
+        rest = group.filter((key) => !probing.has(key));
+        log(`Range override cleanup: prioritizing ${probes.length} individual candidates starting at slot ${start + 1}/${group.length}.`);
       }
       const mid = Math.floor(rest.length / 2);
       pending.push(rest.slice(0, mid), rest.slice(mid));

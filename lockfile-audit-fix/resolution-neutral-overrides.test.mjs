@@ -83,6 +83,7 @@ function runBatchFixture(t, { count, active = new Set(), workflowRunNumber }) {
   writeFileSync(lockfile, "lockfileVersion: '9.0'\n" + graph);
   let trials = 0;
   const logs = [];
+  const attempted = [];
   const removed = pruneResolutionNeutralOverrides({
     workspacePath, trackedLockfilePaths: [lockfile], workflowRunNumber,
     snapshot: () => {
@@ -95,13 +96,14 @@ function runBatchFixture(t, { count, active = new Set(), workflowRunNumber }) {
     regenerate: () => {
       trials++;
       const current = readFileSync(workspacePath, "utf8");
+      attempted.push(keys.filter((_, i) => !current.includes(lines[i])));
       const diverges = [...active].some((i) => !current.includes(lines[i]));
       writeFileSync(lockfile, "lockfileVersion: '9.0'\n" + (diverges ? graph.replace("original", "changed") : graph));
     },
     log: (message) => logs.push(message),
   });
   assert.equal(readFileSync(lockfile, "utf8"), "lockfileVersion: '9.0'\n" + graph);
-  return { keys, trials, removed, logs, workspace: readFileSync(workspacePath, "utf8") };
+  return { keys, trials, removed, logs, attempted, workspace: readFileSync(workspacePath, "utf8") };
 }
 
 test("tries all nine candidates in one pnpm run when the whole set is neutral", (t) => {
@@ -129,26 +131,26 @@ test("stops at the trial budget and reports unresolved candidates without publis
   assert.match(logs.join("\n"), /[1-9] left unverified/);
 });
 
-test("consecutive workflow runs individually reach every candidate even when no batch can be removed", (t) => {
-  const count = 9;
+test("six consecutive runs reach all sixteen candidates even when no batch can be removed", (t) => {
+  const count = 16;
   const active = new Set(Array.from({ length: count }, (_, i) => i));
-  const slots = [];
-  for (let run = 4; run < 4 + count; run++) {
+  const seen = new Set();
+  for (let run = 4; run < 10; run++) {
     const result = runBatchFixture(t, { count, active, workflowRunNumber: String(run) });
     assert.deepEqual(result.removed, []);
     assert.equal(result.trials, 8);
-    slots.push(Number(result.logs.join("\n").match(/individual candidate (\d+)\//)?.[1]));
+    for (const group of result.attempted) if (group.length === 1) seen.add(group[0]);
   }
-  assert.deepEqual([...slots].sort((a, b) => a - b), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  assert.equal(seen.size, count);
 });
 
-test("the rotating individual trial removes a ninth neutral candidate previously skipped at the cap", (t) => {
-  const active = new Set([0, 1, 2, 3, 4, 5, 6, 7]);
-  const early = runBatchFixture(t, { count: 9, active, workflowRunNumber: "8" });
-  const later = runBatchFixture(t, { count: 9, active, workflowRunNumber: "9" });
+test("the rotating individual window removes a neutral candidate previously skipped at the cap", (t) => {
+  const active = new Set(Array.from({ length: 16 }, (_, i) => i).filter((i) => i !== 9));
+  const early = runBatchFixture(t, { count: 16, active, workflowRunNumber: "5" });
+  const later = runBatchFixture(t, { count: 16, active, workflowRunNumber: "6" });
   assert.deepEqual(early.removed, []);
-  assert.deepEqual(later.removed, later.keys.slice(8));
-  assert.ok(later.keys.slice(0, 8).every((key) => later.workspace.includes(key)));
+  assert.deepEqual(later.removed, [later.keys[9]]);
+  assert.ok(later.keys.every((key, i) => i === 9 || later.workspace.includes(key)));
   assert.equal(later.trials, 8);
 });
 
@@ -156,5 +158,5 @@ test("small groups reach every candidate within the budget without reserving a r
   const result = runBatchFixture(t, { count: 4, active: new Set([0, 1, 2]), workflowRunNumber: "42" });
   assert.deepEqual(result.removed, result.keys.slice(3));
   assert.equal(result.trials, 7);
-  assert.doesNotMatch(result.logs.join("\n"), /prioritizing individual/);
+  assert.doesNotMatch(result.logs.join("\n"), /prioritizing \d+ individual/);
 });
