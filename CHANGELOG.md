@@ -1,5 +1,13 @@
 # tailor-platform-actions
 
+## 2.12.0
+
+### Minor Changes
+
+- 74512a8: Add automatic rotating one-by-one trial pruning of range pnpm workspace overrides (including the one-sided ranges `pnpm audit --fix` writes) that leave the locked dependency graph unchanged.
+  
+  Skip these trials when the initial audit reports blocking advisories and the fix leaves the workspace unchanged.
+
 ## 2.11.1
 
 ### Patch Changes
