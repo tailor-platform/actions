@@ -111,7 +111,6 @@ function formatAdvisoryLines(beforeAuditJson, fixedIds) {
  * "advisory list unavailable".
  * @param {string} auditLevel
  * @param {string} cwd
- * @returns {unknown} parsed `pnpm audit --json` output, or null on any failure
  */
 function runAuditSafe(auditLevel, cwd) {
   try {
@@ -120,7 +119,7 @@ function runAuditSafe(auditLevel, cwd) {
       encoding: "utf8",
       maxBuffer: 1024 * 1024 * 64,
     });
-    return JSON.parse(output);
+    return { report: JSON.parse(output), hasBlockingAdvisories: false };
   } catch (e) {
     // ENOENT means pnpm itself isn't on PATH — a workflow misconfiguration
     // (the caller forgot to set up pnpm), not a transient audit failure.
@@ -131,12 +130,13 @@ function runAuditSafe(auditLevel, cwd) {
     // report is still on stdout in that case.
     if (e.stdout) {
       try {
-        return JSON.parse(e.stdout.toString());
+        const report = JSON.parse(e.stdout.toString());
+        return { report, hasBlockingAdvisories: e.status === 1 && !report?.error && advisoryList(report).length > 0 };
       } catch {
-        return null;
+        return { report: null, hasBlockingAdvisories: false };
       }
     }
-    return null;
+    return { report: null, hasBlockingAdvisories: false };
   }
 }
 
@@ -1411,6 +1411,150 @@ function buildSummary(beforeAudit, afterAudit) {
   return lines.join("\n");
 }
 
+/**
+ * Only try the range forms `pnpm audit --fix` writes (`<X`, `<=X`, `>=X`,
+ * `>=X <Y`, `>=X <=Y`) with an exact, `^` or `~` replacement version.
+ * Nested selectors, alias targets, removal overrides, other range syntax and
+ * entries marked `# keep-override:` are outside this pass.
+ */
+function workspaceRangeCandidates(text, selectedKeys) {
+  const lines = text.split("\n");
+  const block = findOverridesBlock(lines);
+  if (!block) return { keys: [], values: new Map(), text };
+  const candidates = new Map();
+  const values = new Map();
+  const seen = new Set();
+  let comments = [];
+  let indentation;
+  for (let i = block.headerIdx + 1; i < block.endIdx; i++) {
+    const line = lines[i];
+    if (!line.trim()) {
+      comments = [];
+      continue;
+    }
+    if (line.trimStart().startsWith("#")) {
+      comments.push(line);
+      continue;
+    }
+    const parsed = parseOverrideLine(line);
+    const indent = line.match(/^ +/)?.[0].length;
+    // Do not attempt line edits on a block with unfamiliar YAML syntax.
+    if (!parsed || !indent || (indentation && indent !== indentation) || seen.has(parsed.key)) return { keys: [], values: new Map(), text };
+    indentation = indent;
+    seen.add(parsed.key);
+    const { name, range, nested } = parseOverrideSelector(parsed.key);
+    const replacement = parsed.value.replace(/^(['"])(.*)\1$/, "$2");
+    if (!comments.some((comment) => KEEP_OVERRIDE_COMMENT.test(comment.trim())) &&
+        !nested && /^(?:@[a-z0-9_.-]+\/)?[a-z0-9_.-]+$/i.test(name) &&
+        /^(?:(?:>=|<=|<)\d+\.\d+\.\d+|>=\d+\.\d+\.\d+ <=?\d+\.\d+\.\d+)$/.test(range ?? "") &&
+        /^[\^~]?\d+\.\d+\.\d+$/.test(replacement)) {
+      candidates.set(parsed.key, { index: i, start: i - comments.length });
+      values.set(parsed.key, replacement);
+    }
+    comments = [];
+  }
+  const keys = [...candidates.keys()];
+  const selected = keys.filter((key) => selectedKeys?.has(key)).map((key) => candidates.get(key));
+  const removed = new Set(selected.flatMap(({ index, start }) =>
+    Array.from({ length: index - start + 1 }, (_, i) => start + i)));
+  if (selected.length === seen.size && selected.length) {
+    lines[block.headerIdx] = lines[block.headerIdx].replace(/:(\s*)(#.*)?$/, ": {}$1$2");
+  }
+  return { keys, values, text: lines.filter((_, index) => !removed.has(index)).join("\n") };
+}
+
+const DEFAULT_OVERRIDE_TRIAL_LIMIT = 8;
+
+/**
+ * Reads the `override-trial-limit` input. 0 disables the cleanup. A bad value
+ * falls back to the default with a warning rather than failing the audit fix.
+ */
+function parseOverrideTrialLimit(value, warn = (message) => console.log(`::warning::${message}`)) {
+  if (value === undefined || value === "") return DEFAULT_OVERRIDE_TRIAL_LIMIT;
+  if (/^\d+$/.test(value)) return Number(value);
+  warn(`override-trial-limit must be a non-negative integer, got "${value}"; using ${DEFAULT_OVERRIDE_TRIAL_LIMIT}.`);
+  return DEFAULT_OVERRIDE_TRIAL_LIMIT;
+}
+
+/**
+ * Try candidates one at a time, `maxTrials` per run. A removal
+ * is accepted only if every removed entry is neutral, so with the usual one or
+ * two neutral entries among many, a batch is rejected almost every time and
+ * would burn a 30 s trial for nothing. The window start rotates with the
+ * workflow run number, so consecutive runs reach every candidate, and a rerun
+ * of the same run number tries and removes the same entries.
+ * Each accepted removal must preserve the current complete locked graph.
+ * On failure restore the state immediately before the trial, including any
+ * earlier accepted removals, without discarding an independent audit fix.
+ */
+function pruneResolutionNeutralOverrides({
+  workspacePath, trackedLockfilePaths, snapshot, restore, regenerate, workflowRunNumber, originalWorkspace, maxTrials = DEFAULT_OVERRIDE_TRIAL_LIMIT, log = console.log,
+}) {
+  if (maxTrials <= 0) return [];
+  const starting = snapshot();
+  if (starting.workspace === null) return [];
+  // An override written during this run (by `pnpm audit --fix`) is neutral
+  // for the lock it was just applied to, so trialing it would drop the pin
+  // in the same PR that adds it. The same holds when the fix only raised the
+  // replacement of an existing selector. Only entries that were already in
+  // the file with the same replacement are candidates.
+  const inherited = originalWorkspace === undefined ? null : workspaceRangeCandidates(originalWorkspace).values;
+  const current = workspaceRangeCandidates(starting.workspace);
+  const keys = current.keys.filter((key) => !inherited || inherited.get(key) === current.values.get(key));
+  if (!keys.length) return [];
+  const lockfiles = new Set(trackedLockfilePaths);
+  const readGraphs = () => trackedLockfilePaths.map((path) => {
+    const graph = readLockfileOutsideOverrides(path);
+    if (graph === null) return null;
+    const raw = readFileSync(path, "utf8");
+    const document = skipEnvDocument(raw);
+    return [raw.slice(0, raw.length - document.length), graph];
+  });
+  const baselineGraphs = readGraphs();
+  if (baselineGraphs.some((graph) => graph === null)) {
+    log("Range override cleanup skipped: could not read every locked dependency graph.");
+    return [];
+  }
+  const expectedGraphs = JSON.stringify(baselineGraphs);
+  const ordered = [...keys].sort();
+  const run = Number(workflowRunNumber);
+  const first = Number.isSafeInteger(run) && run > 0 ? ((run - 1) * maxTrials) % ordered.length : 0;
+  const window = Array.from({ length: Math.min(ordered.length, maxTrials) }, (_, i) =>
+    ordered[(first + i) % ordered.length]);
+  const removed = [];
+  let trials = 0;
+  for (const key of window) {
+    const before = snapshot();
+    const candidate = workspaceRangeCandidates(before.workspace, new Set([key]));
+    if (candidate.text === before.workspace) continue;
+    trials++;
+    let accepted = false;
+    try {
+      writeFileSync(workspacePath, candidate.text);
+      regenerate();
+      const after = snapshot();
+      if (after.workspace !== candidate.text) {
+        log(`Range override cleanup: kept ${key}; pnpm rewrote pnpm-workspace.yaml.`);
+      } else if (!Object.entries(before.files).every(([path, content]) =>
+          path === workspacePath || lockfiles.has(path) || after.files[path] === content)) {
+        log(`Range override cleanup: kept ${key}; the trial changed an unrelated file.`);
+      } else if (JSON.stringify(readGraphs()) !== expectedGraphs) {
+        log(`Range override cleanup: kept ${key}; removing it changes the locked dependency graph.`);
+      } else {
+        accepted = true;
+      }
+    } catch (e) {
+      // A failed trial is not evidence that removal is safe.
+      log(`Range override cleanup: kept ${key}; the pnpm trial failed: ${e.shortMessage ?? e.message}`);
+    } finally {
+      if (!accepted) restore(before);
+    }
+    if (accepted) removed.push(key);
+  }
+  log(`Range override cleanup: ${keys.length} candidates, ${trials} pnpm trials, ${removed.length} removed, ${keys.length - window.length} left unverified this run.`);
+  return removed;
+}
+
 function main() {
   const cwd = process.cwd();
   const auditLevel = process.env.AUDIT_LEVEL || "moderate";
@@ -1487,7 +1631,7 @@ function main() {
   readFileSync(lockfilePath);
   for (const path of trackedManifestPaths) readFileSync(path);
   const original = snapshot();
-  const beforeAudit = runAuditSafe(auditLevel, cwd);
+  const { report: beforeAudit, hasBlockingAdvisories } = runAuditSafe(auditLevel, cwd);
 
   runFix("update", cwd);
   let fallback = original;
@@ -1522,6 +1666,25 @@ function main() {
     restore(fallback);
   }
 
+  let maxTrials = parseOverrideTrialLimit(process.env.OVERRIDE_TRIAL_LIMIT);
+  if (maxTrials > 0 && hasBlockingAdvisories &&
+      Object.entries(snapshot().files).every(([path, content]) => content === original.files[path])) {
+    console.log(`Range override cleanup skipped: the audit reported advisories at ${auditLevel} and the fix left the workspace unchanged.`);
+    maxTrials = 0;
+  }
+  const removedRangeOverrides = pruneResolutionNeutralOverrides({
+    workspacePath,
+    // Some shared-lockfile workspace members have no local lockfile.
+    trackedLockfilePaths: trackedLockfilePaths.filter(existsSync),
+    snapshot,
+    restore,
+    workflowRunNumber: process.env.GITHUB_RUN_NUMBER,
+    originalWorkspace: original.workspace ?? "",
+    maxTrials,
+    regenerate: () => execFileSync("pnpm", ["install", "--lockfile-only", "--no-frozen-lockfile", "--ignore-scripts"], {
+      cwd, stdio: ["ignore", "pipe", "pipe"], timeout: 30_000, maxBuffer: 1024 * 1024 * 64,
+    }),
+  });
   const after = snapshot();
   const changed = trackedPaths.some((path) => after.files[path] !== original.files[path]);
   let afterAudit;
@@ -1584,7 +1747,11 @@ function main() {
       : "No runtime dependency changes (devDependencies-only and/or pnpm-workspace.yaml/package.json-overrides changes).",
   );
 
-  setMultilineOutput("summary", buildSummary(beforeAudit, afterAudit));
+  const summary = buildSummary(beforeAudit, afterAudit);
+  setMultilineOutput("summary", removedRangeOverrides.length
+    ? [summary, "", "Removed range overrides without changing the locked dependency graph:",
+        ...removedRangeOverrides.map((key) => "- `" + key + "`")].join("\n")
+    : summary);
 }
 
 // Only auto-run when executed directly (`node lockfile-audit-fix.mjs`), not
@@ -1619,6 +1786,9 @@ export {
   findPnpmLockfiles,
   readAllLockfilesOutsideOverrides,
   pruneOrphanedOverrideEntries,
+  workspaceRangeCandidates,
+  parseOverrideTrialLimit,
+  pruneResolutionNeutralOverrides,
   pruneOrphanedWorkspaceOverrides,
   pruneOrphanedPackageJsonOverrides,
   findTopLevelBlock,

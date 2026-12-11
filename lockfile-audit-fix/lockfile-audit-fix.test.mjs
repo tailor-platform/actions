@@ -2237,6 +2237,100 @@ describe("main() end-to-end via a fake pnpm binary", () => {
     return parseGithubOutput(readFileSync(outputFile, "utf8"));
   };
 
+  for (const auditPasses of [true, false]) {
+    test(`default batch override cleanup runs before frozen verification and ${auditPasses ? "publishes" : "rolls back on audit failure"}`, () => {
+      const keys = ["one", "two"].map((name) => name + "@>=1.0.0 <1.0.3");
+      const lockPath = join(repoDir, "pnpm-lock.yaml");
+      const workspacePath = join(repoDir, "pnpm-workspace.yaml");
+      const workspace = "overrides:\n" + keys.map((key) => `  ${key}: 1.0.4\n`).join("");
+      const lockGraph = "packages:\n  one@1.0.4:\n    resolution: {integrity: one}\n  two@1.0.4:\n    resolution: {integrity: two}\n";
+      const lockHeader = "lockfileVersion: '9.0'\n";
+      const before = lockHeader + workspace + lockGraph;
+      const after = lockHeader + lockGraph;
+      writeFileSync(join(repoDir, "package.json"), "{}\n");
+      writeFileSync(lockPath, before);
+      writeFileSync(workspacePath, workspace);
+      for (const name of ["install", "audit"]) writeFileSync(join(stateDir, `${name}-count`), "0");
+      const env = {
+        FAKE_PNPM_EXTRA_LOCKFILE_PATH: lockPath,
+        FAKE_PNPM_INSTALL_3_EXTRA_LOCKFILE: after,
+        FAKE_PNPM_INSTALL_4_EXTRA_LOCKFILE: after,
+        FAKE_PNPM_AUDIT_EXIT_2: auditPasses ? "0" : "1",
+      };
+      if (auditPasses) {
+        const outputs = runMain(env);
+        assert.equal(outputs.changed, "true");
+        assert.equal(outputs["runtime-deps-changed"], "false");
+        for (const key of keys) assert.ok(outputs.summary.includes(key));
+      } else {
+        assert.throws(() => runMain(env));
+        assert.equal(readFileSync(outputFile, "utf8"), "");
+      }
+      const args = (n) => JSON.parse(readFileSync(join(stateDir, `install-${n}-args`), "utf8"));
+      assert.deepEqual(args(3), ["install", "--lockfile-only", "--no-frozen-lockfile", "--ignore-scripts"]);
+      assert.deepEqual(args(5), ["install", "--frozen-lockfile", "--ignore-scripts"]);
+      assert.equal(readFileSync(join(stateDir, "audit-2-install-count"), "utf8"), "5");
+      assert.equal(readFileSync(lockPath, "utf8"), auditPasses ? after : before);
+      assert.equal(readFileSync(workspacePath, "utf8"), auditPasses ? "overrides: {}\n" : workspace);
+    });
+  }
+
+  test("an unresolved advisory leaves cleanup-only work unpublished without failing", () => {
+    const lockPath = join(repoDir, "pnpm-lock.yaml");
+    const workspacePath = join(repoDir, "pnpm-workspace.yaml");
+    const workspace = "overrides:\n  one@<1.0.3: 1.0.4\n";
+    const lockHeader = "lockfileVersion: '9.0'\n";
+    const lockGraph = "packages:\n  one@1.0.4:\n    resolution: {integrity: one}\n";
+    const lock = lockHeader + workspace + lockGraph;
+    const advisory = '{"advisories":{"1":{"severity":"high","patched_versions":"<0.0.0"}}}';
+    writeFileSync(join(repoDir, "package.json"), "{}\n");
+    writeFileSync(lockPath, lock);
+    writeFileSync(workspacePath, workspace);
+    for (const name of ["install", "audit"]) writeFileSync(join(stateDir, `${name}-count`), "0");
+
+    const outputs = runMain({
+      FAKE_PNPM_EXTRA_LOCKFILE_PATH: lockPath,
+      FAKE_PNPM_INSTALL_3_EXTRA_LOCKFILE: lockHeader + lockGraph,
+      FAKE_PNPM_AUDIT_JSON_DEFAULT: advisory,
+      FAKE_PNPM_AUDIT_EXIT_1: "1",
+      FAKE_PNPM_AUDIT_EXIT_2: "1",
+    });
+
+    assert.equal(outputs.changed, "false");
+    assert.equal(outputs["changed-files"], "");
+    assert.equal(readFileSync(lockPath, "utf8"), lock);
+    assert.equal(readFileSync(workspacePath, "utf8"), workspace);
+  });
+
+  test("the GitHub workflow run number picks which override candidates are tried first", () => {
+    const names = Array.from({ length: 9 }, (_, i) => `pkg${i}`);
+    const lockPath = join(repoDir, "pnpm-lock.yaml");
+    const workspacePath = join(repoDir, "pnpm-workspace.yaml");
+    const keys = names.map((name) => name + "@>=1.0.0 <1.0.3");
+    const workspace = "overrides:\n" + keys.map((key) => `  ${key}: 1.0.4\n`).join("");
+    const before = "lockfileVersion: '9.0'\npackages:\n" +
+      names.map((name) => `  ${name}@1.0.4:\n    resolution: {integrity: ${name}}\n`).join("");
+    const changed = before.replace("integrity: pkg0", "integrity: different");
+    writeFileSync(join(repoDir, "package.json"), "{}\n");
+    writeFileSync(lockPath, before);
+    writeFileSync(workspacePath, workspace);
+    for (const name of ["install", "audit"]) writeFileSync(join(stateDir, `${name}-count`), "0");
+    const outputs = runMain({
+      GITHUB_RUN_NUMBER: "3",
+      FAKE_PNPM_EXTRA_LOCKFILE_PATH: lockPath,
+      // Run 3 starts at the 17th slot of nine, i.e. pkg7: installs 3–10 try pkg7, pkg8, pkg0 … pkg5 one by one.
+      // Only pkg8 (install 4) is neutral.
+      ...Object.fromEntries([3, 5, 6, 7, 8, 9, 10].map((n) => [`FAKE_PNPM_INSTALL_${n}_EXTRA_LOCKFILE`, changed])),
+    });
+    assert.equal(outputs.changed, "true");
+    assert.equal(outputs["runtime-deps-changed"], "false");
+    assert.ok(outputs.summary.includes(keys[8]));
+    assert.ok(keys.slice(0, 8).every((key) => !outputs.summary.includes(key)));
+    assert.equal(readFileSync(workspacePath, "utf8"), workspace.replace(`  ${keys[8]}: 1.0.4\n`, ""));
+    assert.equal(readFileSync(lockPath, "utf8"), before);
+    assert.equal(readFileSync(join(stateDir, "audit-2-install-count"), "utf8"), "11");
+  });
+
   for (const [name, auditOutput, auditStatus] of [
     ["remaining vulnerability", '{"advisories":{"1":{"severity":"high"}}}', "1"],
     ["registry failure", '{"error":{"code":"REGISTRY_UNAVAILABLE"}}', "1"],

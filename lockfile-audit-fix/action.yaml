@@ -19,6 +19,16 @@ inputs:
       --audit-level`. One of low, moderate, high, critical.
     required: false
     default: moderate
+  override-trial-limit:
+    description: >-
+      Maximum number of pnpm trials per run when trial-removing
+      pnpm-workspace.yaml range overrides that no longer change the locked
+      dependency graph (30 seconds each, at most). A run tries candidates one
+      at a time and the starting point moves with the workflow run number, so
+      a larger value reaches all candidates in fewer runs but can take up to
+      this many times 30 seconds. 0 disables the cleanup.
+    required: false
+    default: "8"
   working-directory:
     description: Working directory containing pnpm-lock.yaml (for monorepo setups)
     required: false
@@ -61,4 +71,5 @@ runs:
       working-directory: ${{ inputs.working-directory }}
       env:
         AUDIT_LEVEL: ${{ inputs.audit-level }}
+        OVERRIDE_TRIAL_LIMIT: ${{ inputs.override-trial-limit }}
       run: node "${{ github.action_path }}/lockfile-audit-fix.mjs"
