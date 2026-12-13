@@ -73,7 +73,7 @@
 				"@changesets/read": "1.1.0",
 				"@changesets/should-skip-package": "1.0.1",
 				"@changesets/types": "7.1.0",
-				"@changesets/write": "1.1.0",
+				"@changesets/write": "1.1.1",
 				"@clack/prompts": "1.9.0",
 				"@manypkg/get-packages": "3.1.0",
 				"@pnpm/deps.graph-sequencer": "1100.0.1",
@@ -175,8 +175,8 @@
 			"engines": {"node": "^22.11 || ^24 || >=26"},
 		},
 
-		"@changesets/write@1.1.0": {
-			"integrity": "sha512-kB0RCF6bybhXpkCi9Gc9gGksYRN/txIrTt6zJwMxhlcr1lCdZvhJz7QaMVLDaLPHBn+Jnr0CPivPPHfez5kLDA==",
+		"@changesets/write@1.1.1": {
+			"integrity": "sha512-IZOnD8uQMPUmVSYZcr7wKtZ31xDFuI1ftpAqZ7oHkKmy681jJstugmVqL/mlKU6s4CjC3r3gv2W9go6wancHPA==",
 			"engines": {"node": "^22.11 || ^24 || >=26"},
 			"dependencies": {
 				"@changesets/format": "0.1.3",
