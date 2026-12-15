@@ -15,7 +15,7 @@
 			"devDependencies": {
 				"@changesets/cli": "3.1.0",
 				"@mizchi/actrun": "0.32.0",
-				"acorn": "8.19.0",
+				"acorn": "8.19.2",
 				"yaml": "2.9.1",
 			},
 		},
@@ -245,8 +245,8 @@
 			"engines": {"node": ">=22.13"},
 		},
 
-		"acorn@8.19.0": {
-			"integrity": "sha512-oJlA3XiRm7Cyk6qFD2Jn8ak9B7jSy0qy00ADO3+8dpT0LSjFihQYv4C02LFCSYJV3Q37xYwwRy5m+IpIiUzqWw==",
+		"acorn@8.19.2": {
+			"integrity": "sha512-UlXz1bm+5jr58+6wbIbp2doUeFW8j+aQzLQjdP5o3jymYJ4GzQcYgqEKrMXG+4GSaQ3UB6pF6TmtxQwLmLq6gA==",
 			"engines": {"node": ">=0.4.0"},
 			"hasBin": true,
 		},
