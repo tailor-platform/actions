@@ -5,6 +5,8 @@ on:
     paths:
       - "plan/**"
       - "_internal/lib/bundle-cache.mjs"
+      - "_internal/lib/pr-artifact.sh"
+      - "_internal/lib/render-plan.mjs"
       - "tests/deploy/**"
       - ".github/workflows/test-plan.yaml"
   push:
@@ -72,7 +74,38 @@ jobs:
           working-directory: tests/deploy
           platform-client-id: ${{ secrets.PLATFORM_MACHINE_USER_CLIENT_ID }}
           platform-client-secret: ${{ secrets.PLATFORM_MACHINE_USER_CLIENT_SECRET }}
+          pr-artifact: "true"
           github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: "Verify: the plan comment links the full plan in the Artifacts tab"
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          body=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" |
+            jq -r '[ .[][] | select(.body | startswith("<!-- tailor-plan: test-plan -->")) ] | last | .body // empty')
+          number=$(grep -oE "/pull/$PR_NUMBER/artifacts/[0-9]+" <<<"$body" | grep -oE '[0-9]+$' || true)
+          if [ -z "$number" ]; then
+            echo "::error::Expected the plan comment to link the artifact"
+            printf '%s\n' "$body"
+            exit 1
+          fi
+          gh api -H "X-GitHub-Api-Version: 2026-03-10" "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/artifacts/$number" |
+            jq -e '(.artifact.body // .body) | test("Plan: [0-9]+ to create")' >/dev/null || {
+              echo "::error::Expected the artifact to hold the plan"
+              exit 1
+            }
+
+      - name: Remove the plan artifact
+        if: always() && github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          gh api -X DELETE -H "X-GitHub-Api-Version: 2026-03-10" \
+            "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/artifacts/$(jq -rn '"plan test-plan" | @uri')" ||
+            echo "No artifact to remove"
 
       # Empty workspace-id: a plan for a workspace that is not provisioned yet must
       # succeed (PRs opened before the workspace is created and its ID is set). The

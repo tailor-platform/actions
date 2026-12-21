@@ -26,6 +26,9 @@ github.com, these included, must be made available on the server (GitHub Connect
 so make it available on the server as well. Where the server's Actions cache is unavailable,
 restoring and saving the bundle cache only log a warning.
 
+GitHub Enterprise Server has no pull request artifacts, so `pr-artifact: true` on `plan` and
+`preview-comment` publishes nothing there and logs a warning instead.
+
 `erd-schema-export` and `erd-schema-preview` automatically use `upload-artifact` v3.2.2 on
 GitHub Enterprise Server, where v4 and later are unsupported. Each preview is a ZIP containing
 a self-contained HTML file. Download the ZIP from the workflow run, extract it, and open the
@@ -176,6 +179,7 @@ jobs:
 | `platform-client-secret` | Yes | | OAuth2 client secret for machine user |
 | `github-token` | No | | GitHub token for commenting on PR, also used to fetch the base branch so the checkout can use `persist-credentials: false`. When omitted, no PR comment is posted (step summary only) and the fetch relies on the credentials the checkout persisted. |
 | `sticky` | No | `false` | Set to `true` to update the newest comment for this `label` in place instead of hiding earlier comments and posting a new one. |
+| `pr-artifact` | No | `false` | Set to `true` to also publish the whole plan to the pull request's Artifacts tab and link it from the comment (see [Pull request artifact](#pull-request-artifact)). Needs `github-token`. |
 
 #### Outputs
 
@@ -200,6 +204,10 @@ When the plan deletes or replaces resources, the comment shows a warning above t
 When `workspace-id` is not set, no PR comment is posted — the step summary records the "not yet provisioned" state instead.
 
 The comment is keyed per workspace via a `<!-- tailor-plan: KEY -->` marker (`KEY` is the `label` input if provided, otherwise `workspace-id`, otherwise `"workspace"`), so multiple environments can post separate comments on the same PR. On each run the earlier comments with the same marker are hidden as outdated and a new comment is posted, so every run keeps its own comment. Set `sticky: true` to update the newest comment in place instead.
+
+#### Pull request artifact
+
+With `pr-artifact: true`, the action also publishes the plan, with its output untruncated, as the Markdown artifact `plan KEY` of the pull request's head commit, and adds a link to it below the comment's folded output. [Pull request artifacts](https://docs.github.com/en/pull-requests/reference/pull-request-artifacts) are a GitHub.com feature in public preview: only people who enabled it in Feature preview see the Artifacts tab, and the step summary keeps the full plan for everyone else. Each run adds a version to the same artifact, and every comment links that artifact, not a version of its own; set `sticky: true` to keep one comment that each run updates. An artifact name holds letters, digits, and combining marks, joined by spaces, `.`, `-`, or `_`: other characters in `KEY` are replaced, and a checksum of `KEY` is appended, so that two keys never share an artifact. A publish that fails, or runs on GitHub Enterprise Server, only logs a warning and leaves the link out. On a self-hosted runner, publishing needs jq 1.6 or later.
 
 ---
 
@@ -449,6 +457,8 @@ When the workspace has an expiry (`ttl` given to `preview-deploy`), the comment 
 | `github-token` | Yes | | GitHub token with `pull-requests: write` |
 | `sticky` | No | `false` | Set to `true` to update the newest comment for this workspace in place instead of hiding earlier comments and posting a new one. |
 | `mention` | No | | Set to `"true"` to @mention the commit author (falls back to PR author if commit is by a bot) |
+| `pr-artifact` | No | `false` | Set to `true` to also publish the comment's table, and the changes `deploy-result` lists, as the artifact `preview <workspace-name>` of the pull request's head commit, and link it from the comment. The changes appear only in the artifact, so only people who enabled the feature preview see them. The name and a failed publish are handled as for `plan`'s [pull request artifact](#pull-request-artifact). |
+| `deploy-result` | No | | The `result` output of `preview-deploy`. With `pr-artifact`, the artifact lists what a successful deploy applied (SDK 2.57.0 or later; earlier versions give only the totals). |
 
 ---
 

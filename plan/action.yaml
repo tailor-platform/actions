@@ -56,6 +56,14 @@ inputs:
       ones are hidden as outdated and a new comment is posted.
     required: false
     default: "false"
+  pr-artifact:
+    description: >-
+      Set to "true" to also publish the whole plan, untruncated, as the artifact "plan <key>" of the pull request's
+      head commit in its Artifacts tab (a GitHub.com feature in public preview), where <key> is the comment's key
+      (label, otherwise workspace-id), and link it below the plan in the comment. Needs github-token. A publish that
+      fails, or runs on GitHub Enterprise Server, only logs a warning.
+    required: false
+    default: "false"
 
 outputs:
   workspace-id:
@@ -121,7 +129,7 @@ runs:
         trap 'rm -rf "$TMP"' EXIT
         EXIT_CODE=0
         $TAILOR_RUN tailor deploy --dry-run --yes --json > "$TMP/stdout" 2> "$TMP/stderr" || EXIT_CODE=$?
-        node "$GITHUB_ACTION_PATH/render-plan.mjs" "$TMP/stdout" "$TMP/stderr" "$EXIT_CODE" "$GITHUB_OUTPUT"
+        node "$GITHUB_ACTION_PATH/../_internal/lib/render-plan.mjs" "$TMP/stdout" "$TMP/stderr" "$EXIT_CODE" "$GITHUB_OUTPUT"
 
     - name: Resolve bundle cache key
       id: bundle-cache-key
@@ -200,6 +208,11 @@ runs:
         PLAN_WARNING: ${{ steps.dry-run.outputs.warning }}
         DRY_RUN_OUTPUT: ${{ steps.dry-run.outputs.output }}
         DRY_RUN_EXIT_CODE: ${{ steps.dry-run.outputs.exit-code }}
+        PR_ARTIFACT: ${{ inputs.pr-artifact }}
+        GH_TOKEN: ${{ inputs.github-token }}
+        GH_ENTERPRISE_TOKEN: ${{ inputs.github-token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
         if [ -n "$LABEL" ]; then KEY="$LABEL"
         elif [ -n "$WORKSPACE_ID" ]; then KEY="$WORKSPACE_ID"
@@ -212,13 +225,24 @@ runs:
         WARNING="$PLAN_WARNING"
         if [ "$DRY_RUN_EXIT_CODE" = "0" ]; then STATUS="✅"; else STATUS="❌"; fi
         OUTPUT="$DRY_RUN_OUTPUT"
+        HEADING="### $STATUS Tailor Platform Plan ($KEY)${WARNING:+$'\n\n'$WARNING}"
+        LINK=""
+        if [ "$PR_ARTIFACT" = "true" ]; then
+          FULL_PLAN=$(mktemp "${RUNNER_TEMP:-/tmp}/tailor-plan.XXXXXX")
+          printf '%s\n\nPlan output (exit code: %s):\n\n```\n%s\n```\n' "$HEADING" "$DRY_RUN_EXIT_CODE" "$OUTPUT" > "$FULL_PLAN"
+          . "$GITHUB_ACTION_PATH/../_internal/lib/pr-artifact.sh"
+          if put_pr_artifact "plan $KEY" "$FULL_PLAN" "$PR_HEAD_SHA"; then
+            LINK=$'\n\n'"[Full plan in the Artifacts tab]($PR_ARTIFACT_URL)"
+          fi
+          rm -f "$FULL_PLAN"
+        fi
         MAX_OUTPUT=$((60000 - ${#WARNING}))
         if [ "${#OUTPUT}" -gt "$MAX_OUTPUT" ]; then
           NOTE=$(printf '[output truncated to the last %s characters — see the job'\''s step summary for the full plan]' "$MAX_OUTPUT")
           OUTPUT=$(printf '%s\n\n%s' "$NOTE" "${OUTPUT: -$MAX_OUTPUT}")
         fi
-        CONTENT=$(printf '### %s Tailor Platform Plan (%s)\n\n%s<details>\n<summary>Plan output (exit code: %s)</summary>\n\n```\n%s\n```\n\n</details>' \
-          "$STATUS" "$KEY" "${WARNING:+$WARNING$'\n\n'}" "$DRY_RUN_EXIT_CODE" "$OUTPUT")
+        CONTENT=$(printf '%s\n\n<details>\n<summary>Plan output (exit code: %s)</summary>\n\n```\n%s\n```\n\n</details>%s' \
+          "$HEADING" "$DRY_RUN_EXIT_CODE" "$OUTPUT" "$LINK")
 
         EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
         {
