@@ -1,28 +1,31 @@
+// Usage: render-plan.mjs <stdout file> <stderr file> <exit code> <GITHUB_OUTPUT file>
+//        render-plan.mjs --deployed (reads the deploy result from DEPLOY_RESULT and prints what it applied)
 import { randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 
-const [stdoutPath, stderrPath, exitCode, githubOutput] = process.argv.slice(2);
-const stdout = readFileSync(stdoutPath, "utf8");
-const stderr = readFileSync(stderrPath, "utf8");
 const actions = { create: "+", update: "~", delete: "-", replace: "±" };
 const count = (value) => Number.isSafeInteger(value) && value >= 0;
 const rows = (value) => Array.isArray(value) ? value : [];
 const safeText = (value) => typeof value === "string" ? value.replace(/[\x00-\x1f\x7f]/g, " ") : "";
 
-function parsePlan(line) {
-  try {
-    const value = JSON.parse(line);
-    if (value && Array.isArray(value.changes) && value.changes.every((entry) =>
-        entry && Object.hasOwn(actions, entry.action) && typeof entry.name === "string")) {
-      // Payloads without a summary (or with a partial one) still list every change, so count from the list.
-      const summary = Object.fromEntries(Object.keys(actions).map((key) => [key,
-        count(value.summary?.[key]) ? value.summary[key] : value.changes.filter((entry) => entry.action === key).length]));
-      return { ...value, summary: { ...value.summary, ...summary } };
-    }
-  } catch {
-    // Package managers and plugins can print other lines to stdout.
+function planOf(value) {
+  if (value && Array.isArray(value.changes) && value.changes.every((entry) =>
+      entry && Object.hasOwn(actions, entry.action) && typeof entry.name === "string")) {
+    // Payloads without a summary (or with a partial one) still list every change, so count from the list.
+    const summary = Object.fromEntries(Object.keys(actions).map((key) => [key,
+      count(value.summary?.[key]) ? value.summary[key] : value.changes.filter((entry) => entry.action === key).length]));
+    return { ...value, summary: { ...value.summary, ...summary } };
   }
   return undefined;
+}
+
+function parsePlan(line) {
+  try {
+    return planOf(JSON.parse(line));
+  } catch {
+    // Package managers and plugins can print other lines to stdout.
+    return undefined;
+  }
 }
 
 function nameOf(entry) {
@@ -49,7 +52,8 @@ function render(plan) {
   };
   appendSection("Warnings", detailsOf(plan.warnings, (warning) =>
     [safeText(warning.type), safeText(warning.resourceType), nameOf(warning),
-      safeText(warning.managedBy), safeText(warning.appId), safeText(warning.reason)].filter(Boolean).join(" "),
+      safeText(warning.managedBy), safeText(warning.appId), safeText(warning.reason), safeText(warning.message)]
+      .filter(Boolean).join(" "),
   ));
   appendSection("Owner conflicts (will require confirmation on apply)", detailsOf(plan.conflicts, (entry) =>
     `${safeText(entry.resourceType)} ${nameOf(entry)} — owned by ${safeText(entry.currentOwner)}`,
@@ -63,14 +67,37 @@ function render(plan) {
   appendSection("Hooks to run after apply", detailsOf(plan.pendingDeployedHooks, (entry) =>
     [safeText(entry.application), safeText(entry.pluginId)].filter(Boolean).join(" / "),
   ));
+  if (lines.length) lines.push("");
+  lines.push(plan.status === "applied" ? deployedTotals(summary) : planTotals(summary));
+  return lines.join("\n");
+}
+
+function planTotals(summary) {
   const updates = count(summary.forcedBySdkVersion) && summary.forcedBySdkVersion > 0
     ? ` (${summary.forcedBySdkVersion} forced by SDK version)` : "";
   const replacements = summary.replace ? `, ${summary.replace} to replace` : "";
   const labels = count(summary.labelRefreshes) && summary.labelRefreshes > 0
     ? `, ${summary.labelRefreshes} to refresh labels` : "";
-  if (lines.length) lines.push("");
-  lines.push(`Plan: ${summary.create} to create, ${summary.update} to update${updates}, ${summary.delete} to delete${replacements}${labels}`);
-  return lines.join("\n");
+  return `Plan: ${summary.create} to create, ${summary.update} to update${updates}, ${summary.delete} to delete${replacements}${labels}`;
+}
+
+function deployedTotals(summary) {
+  const replacements = count(summary.replace) && summary.replace > 0 ? `, ${summary.replace} replaced` : "";
+  return `Deployed: ${summary.create} created, ${summary.update} updated, ${summary.delete} deleted${replacements}`;
+}
+
+// What `tailor deploy --json` applied. Results list their changes from SDK 2.57.0; earlier ones carry only the counts.
+function renderDeployed(text) {
+  let value;
+  try {
+    value = JSON.parse(text);
+  } catch {
+    return "";
+  }
+  if (value?.status !== "applied") return "";
+  const plan = planOf(value);
+  if (plan) return render(plan);
+  return ["create", "update", "delete"].every((key) => count(value.summary?.[key])) ? deployedTotals(value.summary) : "";
 }
 
 const multiline = (value) => typeof value === "string" ? value.replace(/[\x00-\x09\x0b-\x1f\x7f]/g, " ") : "";
@@ -131,21 +158,32 @@ function quoteWarning(message) {
   return ["> [!WARNING]", ...message.split("\n").map((line) => line ? `> ${line}` : ">")].join("\n");
 }
 
-let plan;
-const chatter = [];
-for (const line of stdout.split(/\r?\n/)) {
-  const record = parsePlan(line);
-  if (record) plan = record;
-  else chatter.push(line);
-}
-const missingPlan = "Could not read the JSON plan. See the job log for diagnostics.";
-const planOutput = plan ? render(plan) : exitCode === "0" ? missingPlan : "";
-const failure = exitCode === "0" ? { text: stderr, annotations: [] } : renderFailure(stderr);
-const output = [chatter.join("\n").trimEnd(), planOutput, failure.text.trimEnd()].filter(Boolean).join("\n");
-const warning = exitCode !== "0" ? "" : plan ? renderWarning(plan) : quoteWarning(missingPlan);
+function writePlanOutputs(stdoutPath, stderrPath, exitCode, githubOutput) {
+  const stdout = readFileSync(stdoutPath, "utf8");
+  const stderr = readFileSync(stderrPath, "utf8");
+  let plan;
+  const chatter = [];
+  for (const line of stdout.split(/\r?\n/)) {
+    const record = parsePlan(line);
+    if (record) plan = record;
+    else chatter.push(line);
+  }
+  const missingPlan = "Could not read the JSON plan. See the job log for diagnostics.";
+  const planOutput = plan ? render(plan) : exitCode === "0" ? missingPlan : "";
+  const failure = exitCode === "0" ? { text: stderr, annotations: [] } : renderFailure(stderr);
+  const output = [chatter.join("\n").trimEnd(), planOutput, failure.text.trimEnd()].filter(Boolean).join("\n");
+  const warning = exitCode !== "0" ? "" : plan ? renderWarning(plan) : quoteWarning(missingPlan);
 
-console.log([output, ...failure.annotations].join("\n"));
-const delimiter = randomUUID();
-appendFileSync(githubOutput,
-  `exit-code=${exitCode}\noutput<<${delimiter}\n${output}\n${delimiter}\nwarning<<${delimiter}\n${warning}\n${delimiter}\n`,
-);
+  console.log([output, ...failure.annotations].join("\n"));
+  const delimiter = randomUUID();
+  appendFileSync(githubOutput,
+    `exit-code=${exitCode}\noutput<<${delimiter}\n${output}\n${delimiter}\nwarning<<${delimiter}\n${warning}\n${delimiter}\n`,
+  );
+}
+
+if (process.argv[2] === "--deployed") {
+  const text = renderDeployed(process.env.DEPLOY_RESULT ?? "");
+  if (text) console.log(text);
+} else {
+  writePlanOutputs(...process.argv.slice(2));
+}

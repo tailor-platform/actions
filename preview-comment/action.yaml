@@ -56,6 +56,20 @@ inputs:
       if both are bots.
     required: false
     default: ""
+  pr-artifact:
+    description: >-
+      Set to "true" to also publish the comment's table, and what the deploy applied, when status is "success", as
+      the artifact "preview <workspace-name>" of the pull request's head commit in its Artifacts tab (a GitHub.com
+      feature in public preview), and link it from the comment. A publish that fails, or runs on GitHub Enterprise
+      Server, only logs a warning.
+    required: false
+    default: "false"
+  deploy-result:
+    description: >-
+      The result output of preview-deploy. With pr-artifact, the artifact lists the changes it applied (SDK 2.57.0
+      or later; earlier versions give only the totals).
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -93,10 +107,25 @@ runs:
         STATUS: ${{ inputs.status }}
       run: node "${{ github.action_path }}/expiry.mjs"
 
+    - name: Render deployed changes
+      id: deployed
+      if: inputs.pr-artifact == 'true' && inputs.status == 'success' && inputs.deploy-result != '' && github.event.pull_request.number != ''
+      # A result too large for an environment variable fails this step only, not the comment.
+      continue-on-error: true
+      shell: bash
+      env:
+        DEPLOY_RESULT: ${{ inputs.deploy-result }}
+      run: |
+        FILE=$(mktemp "${RUNNER_TEMP:-/tmp}/tailor-deployed-changes.XXXXXX")
+        node "$GITHUB_ACTION_PATH/../_internal/lib/render-plan.mjs" --deployed > "$FILE"
+        echo "file=$FILE" >> "$GITHUB_OUTPUT"
+
     - name: Build comment body
       id: build
       shell: bash
       env:
+        PR_ARTIFACT: ${{ inputs.pr-artifact }}
+        DEPLOYED_FILE: ${{ steps.deployed.outputs.file }}
         GH_TOKEN: ${{ inputs.github-token }}
         GH_ENTERPRISE_TOKEN: ${{ inputs.github-token }}
         WORKSPACE_ID: ${{ inputs.workspace-id }}
@@ -167,7 +196,21 @@ runs:
           FOOTER="[View run](${RUN_URL})"
         fi
 
-        BODY="${MARKER}"$'\n'"## ${EMOJI} Tailor Platform Preview (\`${WORKSPACE_NAME}\`)"$'\n\n'"${TABLE}"$'\n\n'"${FOOTER}"
+        HEADING="## ${EMOJI} Tailor Platform Preview (\`${WORKSPACE_NAME}\`)"
+        if [ "$PR_ARTIFACT" = "true" ] && [ "$STATUS" = "success" ]; then
+          DETAILS=$(mktemp "${RUNNER_TEMP:-/tmp}/tailor-preview.XXXXXX")
+          printf '%s\n\n%s\n' "$HEADING" "$TABLE" > "$DETAILS"
+          if [ -n "$DEPLOYED_FILE" ] && [ -s "$DEPLOYED_FILE" ]; then
+            printf '\n### Deployed changes\n\n```\n%s\n```\n' "$(cat "$DEPLOYED_FILE")" >> "$DETAILS"
+          fi
+          . "$GITHUB_ACTION_PATH/../_internal/lib/pr-artifact.sh"
+          if put_pr_artifact "preview $WORKSPACE_NAME" "$DETAILS" "$PR_HEAD_SHA"; then
+            FOOTER="${FOOTER} · [Deploy details in the Artifacts tab](${PR_ARTIFACT_URL})"
+          fi
+          rm -f "$DETAILS" "$DEPLOYED_FILE"
+        fi
+
+        BODY="${MARKER}"$'\n'"${HEADING}"$'\n\n'"${TABLE}"$'\n\n'"${FOOTER}"
 
         EOF=$(dd if=/dev/urandom bs=15 count=1 status=none | base64)
         {

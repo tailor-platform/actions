@@ -14,7 +14,7 @@ export async function loadAction(name) {
   return parse(await readFile(path.join(repositoryRoot, name, "action.yaml"), "utf8"));
 }
 
-export async function runStep(context, { action, stepId, env, comments = [], createdId = "ws-new", mock = {} }) {
+export async function runStep(context, { action, stepId, env, comments = [], createdId = "ws-new", mock = {}, gh: ghScript }) {
   const directory = await mkdtemp(path.join(os.tmpdir(), "preview-ttl-"));
   context.after(() => rm(directory, { recursive: true, force: true }));
   const runner = path.join(directory, "runner.mjs");
@@ -29,7 +29,7 @@ export async function runStep(context, { action, stepId, env, comments = [], cre
     writeFile(path.join(directory, "comments.json"), JSON.stringify([comments])),
     writeFile(
       gh,
-      `#!/usr/bin/env bash\ncat "${path.join(directory, "comments.json")}"\n`,
+      ghScript ?? `#!/usr/bin/env bash\ncat "${path.join(directory, "comments.json")}"\n`,
     ),
     writeFile(
       runner,

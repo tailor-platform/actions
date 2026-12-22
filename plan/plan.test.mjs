@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { promisify } from "node:util";
 import { parse } from "yaml";
+import { artifactGh } from "../tests/artifact-gh.mjs";
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const executeFile = promisify(execFile);
@@ -162,7 +163,18 @@ const planJson = (changes = [], extras = {}) => JSON.stringify({
   changes, warnings: [], conflicts: [], ...extras,
 }) + "\n";
 
-async function runPresentation(t, inputs) {
+const artifactEnv = (gh, env = {}) => ({
+  PATH: `${gh.bin}:${process.env.PATH}`,
+  PR_ARTIFACT: "true",
+  GH_TOKEN: "test-token",
+  GITHUB_SERVER_URL: "https://github.com",
+  GITHUB_REPOSITORY: "owner/repo",
+  PR_NUMBER: "42",
+  PR_HEAD_SHA: "deadbeef",
+  ...env,
+});
+
+async function runPresentation(t, inputs, overrides = {}) {
   const result = await runDryRunStep(t, inputs);
   const fixture = await createFixture(t);
   const output = path.join(fixture, "github-output");
@@ -181,13 +193,14 @@ async function runPresentation(t, inputs) {
     FAKE_CALLS: result.callsPath,
     FAKE_STDOUT: planJson(),
     FAKE_STATUS: "0",
+    ...overrides,
   };
-  await runStep(commentStep, env);
+  const commentLog = await runStep(commentStep, env);
   await runStep(action.runs.steps.find((step) => step.name === "Write step summary"), env);
   const [, , comment] = (await fs.readFile(output, "utf8")).match(/^body<<(.+)\n([\s\S]*)\n\1\n$/m);
   const calls = (await fs.readFile(result.callsPath, "utf8")).trim().split("\n");
   assert.deepEqual(calls, ["ws tailor deploy --dry-run --yes --json"]);
-  return { ...result, comment, summary: await fs.readFile(summary, "utf8") };
+  return { ...result, comment, commentLog: commentLog.stdout, summary: await fs.readFile(summary, "utf8") };
 }
 
 test("uses the same JSON for the warning, details, step summary, and job log", async (t) => {
@@ -224,13 +237,13 @@ test("warns about deletions of an old JSON plan that has no summary", async (t) 
 test("renders newer JSON fields when present", async (t) => {
   const { comment } = await runPresentation(t, { stdout: planJson([{ ...gone, action: "update", forcedBySdkVersion: true }], {
     summary: { create: 0, update: 1, delete: 0, replace: 0, forcedBySdkVersion: 1, labelRefreshes: 2 },
-    warnings: [{ type: "skippedSecret", name: "private-key" }],
+    warnings: [{ type: "skippedSecret", name: "private-key" }, { type: "migrationNotice", message: "Run the data migration first" }],
     conflicts: [{ resourceType: "application", name: "billing", currentOwner: "another-app" }],
     takeovers: [{ resourceType: "workflow", name: "ship", action: "delete", currentOwner: "legacy" }],
     notes: [{ name: "example.test", message: "No change" }],
     pendingDeployedHooks: [{ pluginId: "after", application: "billing" }],
   }) });
-  for (const line of ["private-key", "billing — owned by another-app", "delete workflow ship legacy",
+  for (const line of ["private-key", "migrationNotice Run the data migration first", "billing — owned by another-app", "delete workflow ship legacy",
     "example.test — No change", "billing / after", "1 forced by SDK version", "2 to refresh labels"]) {
     assert.ok(comment.includes(line), line);
   }
@@ -262,18 +275,69 @@ test("uses the JSON summary counts without guessing names when the list is incom
   assert.match(comment, /3 to delete/);
 });
 
-test("caps names in the warning and truncates the PR details without truncating the step summary", async (t) => {
+test("caps names in the warning and truncates the PR details without truncating the step summary or the artifact", async (t) => {
   const changes = Array.from({ length: 60 }, (_, index) => [
     { ...gone, name: `${"t".repeat(65)}${index}` },
     { ...web, name: `${"w".repeat(65)}${index}` },
   ]).flat();
-  const { comment, summary } = await runPresentation(t, { stdout: `${"x".repeat(70000)}\n${planJson(changes)}` });
+  const gh = await artifactGh(t);
+  const { comment, summary, text } = await runPresentation(
+    t,
+    { stdout: `${"x".repeat(70000)}\n${planJson(changes)}` },
+    artifactEnv(gh),
+  );
   assert.ok(comment.length < 65536, `${comment.length} characters`);
   assert.match(comment, /\*\*Deletes 60 resources\*\*/);
   assert.match(comment, /…and 10 more in the plan output/);
   assert.equal(comment.match(/^> - `/gm).length, 100);
   assert.match(comment, /output truncated/);
   assert.doesNotMatch(summary, /output truncated/);
+  const { body } = await gh.payload();
+  assert.ok(body.includes(text));
+  assert.doesNotMatch(body, /output truncated/);
+});
+
+test("publishes the plan to the pull request's Artifacts tab for the head commit and links it below the comment's plan", async (t) => {
+  const gh = await artifactGh(t);
+  const runnerTemp = await createFixture(t);
+  const { comment, text } = await runPresentation(t, { stdout: planJson([gone]) }, artifactEnv(gh, { RUNNER_TEMP: runnerTemp, TMPDIR: runnerTemp }));
+  assert.deepEqual(await fs.readdir(runnerTemp), []);
+  const calls = await gh.calls();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(calls[0].slice(0, 7), [
+    "api", "--method", "PUT", "-H", "X-GitHub-Api-Version: 2026-03-10",
+    "repos/owner/repo/pulls/42/artifacts/plan%20stg", "--input",
+  ]);
+  const payload = await gh.payload();
+  assert.equal(payload.type, "generic");
+  assert.equal(payload.commit_oid, "deadbeef");
+  assert.match(payload.body, /^### ✅ Tailor Platform Plan \(stg\)\n\n> \[!WARNING\]\n> \*\*Deletes 1 resource\*\*/);
+  assert.match(comment, /^<!-- tailor-plan: stg -->\n### ✅ Tailor Platform Plan \(stg\)\n\n> \[!WARNING\]\n> \*\*Deletes 1 resource\*\*/);
+  assert.ok(payload.body.includes(`\`\`\`\n${text}\n\`\`\``));
+  assert.match(comment, /<details>[\s\S]*main\/Gone[\s\S]*<\/details>/);
+  assert.match(comment, /<\/details>\n\n\[Full plan in the Artifacts tab\]\(https:\/\/github\.com\/owner\/repo\/pull\/42\/artifacts\/7\)$/);
+});
+
+test("keeps the comment without a link and warns when the artifact cannot be published", async (t) => {
+  const gh = await artifactGh(t, { status: 1 });
+  const { comment, commentLog } = await runPresentation(t, { stdout: planJson([gone]) }, artifactEnv(gh));
+  assert.match(commentLog, /^::warning::Could not publish plan stg to the pull request's Artifacts tab/m);
+  assert.match(comment, /<\/details>$/);
+  assert.doesNotMatch(comment, /Artifacts tab/);
+});
+
+test("publishes no artifact unless pr-artifact is true", async (t) => {
+  const gh = await artifactGh(t);
+  const { comment } = await runPresentation(t, { stdout: planJson() }, artifactEnv(gh, { PR_ARTIFACT: "false" }));
+  assert.deepEqual(await gh.calls(), []);
+  assert.doesNotMatch(comment, /Artifacts tab/);
+});
+
+test("passes pr-artifact, the pull request number, and the head commit to the comment step", () => {
+  assert.equal(commentStep.env.PR_ARTIFACT, "${{ inputs.pr-artifact }}");
+  assert.equal(commentStep.env.PR_HEAD_SHA, "${{ github.event.pull_request.head.sha }}");
+  assert.equal(commentStep.env.PR_NUMBER, "${{ github.event.pull_request.number }}");
+  assert.equal(action.inputs["pr-artifact"].default, "false");
 });
 
 test("runs the JSON dry-run against the planned workspace from the project directory", () => {

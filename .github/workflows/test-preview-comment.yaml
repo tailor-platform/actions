@@ -5,6 +5,8 @@ on:
     paths:
       - "preview-comment/**"
       - "_internal/lib/sticky-comment.sh"
+      - "_internal/lib/pr-artifact.sh"
+      - "_internal/lib/render-plan.mjs"
       - ".github/workflows/test-preview-comment.yaml"
 
 permissions: {}
@@ -25,6 +27,7 @@ jobs:
     env:
       WORKSPACE_NAME: preview-comment-ci-test
       STICKY_WORKSPACE_NAME: preview-comment-ci-test-sticky
+      ARTIFACT_WORKSPACE_NAME: preview-comment-ci-test-artifact
       PR_NUMBER: ${{ github.event.pull_request.number }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -148,6 +151,48 @@ jobs:
             jq -r '.[0].body' <<<"$comments"
             exit 1
           fi
+
+      - name: "Test: publish the deploy details to the Artifacts tab (sticky)"
+        uses: $/preview-comment
+        with:
+          workspace-id: 00000000-0000-4000-8000-000000000156
+          workspace-name: ${{ env.ARTIFACT_WORKSPACE_NAME }}
+          status: success
+          app-url: https://preview.example.com
+          sticky: "true"
+          pr-artifact: "true"
+          deploy-result: '{"status":"applied","summary":{"create":1,"update":0,"delete":0},"changes":[{"action":"create","name":"Item","namespace":"main"}]}'
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: "Verify: the comment links the artifact, which lists the deployed changes"
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          body=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments" |
+            jq -r --arg m "<!-- tailor-preview: $ARTIFACT_WORKSPACE_NAME " '[ .[][] | select(.body | startswith($m)) ] | last | .body // empty')
+          number=$(grep -oE "/pull/$PR_NUMBER/artifacts/[0-9]+" <<<"$body" | grep -oE '[0-9]+$' || true)
+          if [ -z "$number" ]; then
+            echo "::error::Expected the comment to link the artifact"
+            printf '%s\n' "$body"
+            exit 1
+          fi
+          artifact=$(gh api -H "X-GitHub-Api-Version: 2026-03-10" "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/artifacts/$number")
+          for expected in "| App URL | <https://preview.example.com> |" "### Deployed changes" "+ main/Item" "Deployed: 1 created, 0 updated, 0 deleted"; do
+            if ! jq -e --arg text "$expected" '(.artifact.body // .body) | contains($text)' <<<"$artifact" >/dev/null; then
+              echo "::error::Expected the artifact to contain: $expected"
+              jq -r '.artifact.body // .body' <<<"$artifact"
+              exit 1
+            fi
+          done
+
+      - name: Remove the test artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        if: always()
+        run: |
+          gh api -X DELETE -H "X-GitHub-Api-Version: 2026-03-10" \
+            "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/artifacts/$(jq -rn --arg name "preview $ARTIFACT_WORKSPACE_NAME" '$name | @uri')" ||
+            echo "No artifact to remove"
 
       - name: Remove the test comments
         env:
