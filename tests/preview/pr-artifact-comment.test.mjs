@@ -99,9 +99,8 @@ test("preview-comment: renders the deployed changes in a step of its own that ca
 const commentBody = (output) => output.match(/^body<<(.+)\n([\s\S]*)\n\1\n$/m)[2];
 
 const buildWithArtifact = async (context, { gh, deployed = "+ main/create0\nDeployed: 1 created, 0 updated, 0 deleted\n", env = {} }) => {
-  const directory = await temporaryDirectory(context);
   const runnerTemp = await temporaryDirectory(context);
-  const deployedFile = path.join(directory, "deployed");
+  const deployedFile = path.join(runnerTemp, "deployed");
   if (deployed !== null) await writeFile(deployedFile, deployed);
   const action = await loadAction("preview-comment");
   const result = await runStep(context, {

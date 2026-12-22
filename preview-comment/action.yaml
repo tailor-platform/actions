@@ -207,7 +207,7 @@ runs:
           if put_pr_artifact "preview $WORKSPACE_NAME" "$DETAILS" "$PR_HEAD_SHA"; then
             FOOTER="${FOOTER} · [Deploy details in the Artifacts tab](${PR_ARTIFACT_URL})"
           fi
-          rm -f "$DETAILS"
+          rm -f "$DETAILS" "$DEPLOYED_FILE"
         fi
 
         BODY="${MARKER}"$'\n'"${HEADING}"$'\n\n'"${TABLE}"$'\n\n'"${FOOTER}"
