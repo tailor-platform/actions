@@ -457,7 +457,7 @@ When the workspace has an expiry (`ttl` given to `preview-deploy`), the comment 
 | `github-token` | Yes | | GitHub token with `pull-requests: write` |
 | `sticky` | No | `false` | Set to `true` to update the newest comment for this workspace in place instead of hiding earlier comments and posting a new one. |
 | `mention` | No | | Set to `"true"` to @mention the commit author (falls back to PR author if commit is by a bot) |
-| `pr-artifact` | No | `false` | Set to `true` to also publish the comment's table, and the changes `deploy-result` lists, as the artifact `preview <workspace-name>` of the pull request's head commit, and link it from the comment. The changes appear only in the artifact, so only people who enabled the feature preview see them. The name and a failed publish are handled as for `plan`'s [pull request artifact](#pull-request-artifact). |
+| `pr-artifact` | No | `false` | Set to `true` to also publish the comment's table, and the changes `deploy-result` lists, as the artifact `preview <workspace-name>` of the pull request's head commit, and link it from the comment. Only a `success` status publishes. The changes appear only in the artifact, so only people who enabled the feature preview see them. The name and a failed publish are handled as for `plan`'s [pull request artifact](#pull-request-artifact). |
 | `deploy-result` | No | | The `result` output of `preview-deploy`. With `pr-artifact`, the artifact lists what a successful deploy applied (SDK 2.57.0 or later; earlier versions give only the totals). |
 
 ---

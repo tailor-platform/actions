@@ -170,3 +170,12 @@ test("preview-comment: publishes no artifact unless pr-artifact is true", async 
   assert.deepEqual(await gh.calls(), []);
   assert.doesNotMatch(body, /Artifacts tab/);
 });
+
+for (const status of ["failure", "deleted"]) {
+  test(`preview-comment: publishes no artifact when the status is ${status}`, async (context) => {
+    const gh = await artifactGh(context);
+    const { body } = await buildWithArtifact(context, { gh, deployed: null, env: { STATUS: status } });
+    assert.deepEqual(await gh.calls(), []);
+    assert.doesNotMatch(body, /Artifacts tab/);
+  });
+}
