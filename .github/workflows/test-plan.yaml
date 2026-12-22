@@ -97,16 +97,6 @@ jobs:
               exit 1
             }
 
-      - name: Remove the plan artifact
-        if: always() && github.event_name == 'pull_request'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-        run: |
-          gh api -X DELETE -H "X-GitHub-Api-Version: 2026-03-10" \
-            "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/artifacts/$(jq -rn '"plan test-plan" | @uri')" ||
-            echo "No artifact to remove"
-
       # Empty workspace-id: a plan for a workspace that is not provisioned yet must
       # succeed (PRs opened before the workspace is created and its ID is set). The
       # action reports "not provisioned" instead of running a dry-run. No
