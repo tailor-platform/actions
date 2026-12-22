@@ -59,9 +59,9 @@ inputs:
   pr-artifact:
     description: >-
       Set to "true" to also publish the comment's table, and what the deploy applied, when status is "success", as
-      the artifact "preview <workspace-name>" of the pull request's head commit in its Artifacts tab (a GitHub.com feature in
-      public preview), and link it from the comment. A publish that fails, or runs on GitHub Enterprise Server, only
-      logs a warning.
+      the artifact "preview <workspace-name>" of the pull request's head commit in its Artifacts tab (a GitHub.com
+      feature in public preview), and link it from the comment. A publish that fails, or runs on GitHub Enterprise
+      Server, only logs a warning.
     required: false
     default: "false"
   deploy-result:
@@ -109,7 +109,7 @@ runs:
 
     - name: Render deployed changes
       id: deployed
-      if: inputs.pr-artifact == 'true' && inputs.status == 'success' && inputs.deploy-result != ''
+      if: inputs.pr-artifact == 'true' && inputs.status == 'success' && inputs.deploy-result != '' && github.event.pull_request.number != ''
       # A result too large for an environment variable fails this step only, not the comment.
       continue-on-error: true
       shell: bash

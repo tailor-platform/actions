@@ -83,11 +83,11 @@ for (const [name, result] of [
   });
 }
 
-test("preview-comment: renders the deployed changes in a step of its own that cannot fail the comment, for a successful deploy only", async () => {
+test("preview-comment: renders the deployed changes in a step of its own that cannot fail the comment, for a successful deploy on a pull request only", async () => {
   const action = await loadAction("preview-comment");
   const step = action.runs.steps.find((candidate) => candidate.id === "deployed");
   assert.equal(step["continue-on-error"], true);
-  assert.equal(step.if, "inputs.pr-artifact == 'true' && inputs.status == 'success' && inputs.deploy-result != ''");
+  assert.equal(step.if, "inputs.pr-artifact == 'true' && inputs.status == 'success' && inputs.deploy-result != '' && github.event.pull_request.number != ''");
   assert.equal(step.env.DEPLOY_RESULT, "${{ inputs.deploy-result }}");
   const build = action.runs.steps.find((candidate) => candidate.id === "build");
   assert.equal(build.env.PR_ARTIFACT, "${{ inputs.pr-artifact }}");
